@@ -139,7 +139,9 @@ CLASS zcl_abapgit_dot_abapgit DEFINITION
       IMPORTING
         !iv_xml        TYPE string
       RETURNING
-        VALUE(rs_data) TYPE zif_abapgit_dot_abapgit=>ty_dot_abapgit .
+        VALUE(rs_data) TYPE zif_abapgit_dot_abapgit=>ty_dot_abapgit
+      RAISING
+        zcx_abapgit_exception.
 ENDCLASS.
 
 
@@ -219,14 +221,21 @@ CLASS zcl_abapgit_dot_abapgit IMPLEMENTATION.
 
   METHOD from_xml.
 
-    DATA: lv_xml TYPE string.
+    DATA lv_xml TYPE string.
+    DATA lx_xslt TYPE REF TO cx_xslt_format_error.
 
     lv_xml = iv_xml.
 
-    CALL TRANSFORMATION id
-      OPTIONS value_handling = 'accept_data_loss'
-      SOURCE XML lv_xml
-      RESULT data = rs_data.
+    TRY.
+        CALL TRANSFORMATION id
+          OPTIONS value_handling = 'accept_data_loss'
+          SOURCE XML lv_xml
+          RESULT data = rs_data.
+      CATCH cx_xslt_format_error INTO lx_xslt.
+        zcx_abapgit_exception=>raise(
+          iv_text     = 'Bad format for .abapgit.xml'
+          ix_previous = lx_xslt ).
+    ENDTRY.
 
 * downward compatibility
     IF rs_data-folder_logic IS INITIAL.
@@ -325,8 +334,19 @@ CLASS zcl_abapgit_dot_abapgit IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    " Ignore all files outside of starting folder tree
+    IF ms_data-starting_folder <> '/' AND NOT lv_name CP lv_starting.
+      rv_ignored = abap_true.
+    ENDIF.
+
+    " Allow all files in data folder
+    IF iv_path = zif_abapgit_data_config=>c_default_path.
+      rv_ignored = abap_false.
+    ENDIF.
+
     " Ignore all files matching pattern in ignore list
-    LOOP AT ms_data-ignore INTO lv_ignore.
+    " Patterns are read top-to-bottom with later ones overriding earlier (like .gitignore)
+    LOOP AT ms_data-ignore INTO lv_ignore WHERE table_line IS NOT INITIAL.
       " # needs to be escaped since it's the escape character
       " and used as namespace separator in filenames, for example
       lv_ignore = replace(
@@ -336,18 +356,11 @@ CLASS zcl_abapgit_dot_abapgit IMPLEMENTATION.
         occ  = 0 ).
       IF lv_name CP lv_ignore.
         rv_ignored = abap_true.
-        RETURN.
+      ENDIF.
+      IF lv_ignore(1) = '!' AND lv_name CP lv_ignore+1(*).
+        rv_ignored = abap_false.
       ENDIF.
     ENDLOOP.
-
-    " Ignore all files outside of starting folder tree
-    IF ms_data-starting_folder <> '/' AND NOT lv_name CP lv_starting.
-      rv_ignored = abap_true.
-    ENDIF.
-
-    IF iv_path = zif_abapgit_data_config=>c_default_path.
-      rv_ignored = abap_false.
-    ENDIF.
 
   ENDMETHOD.
 

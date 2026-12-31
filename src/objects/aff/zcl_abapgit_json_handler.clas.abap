@@ -104,7 +104,7 @@ CLASS zcl_abapgit_json_handler IMPLEMENTATION.
     CLEAR ev_data.
 
     lo_ajson = zcl_abapgit_ajson=>parse( iv_content
-      )->map( zcl_abapgit_ajson_mapping=>create_to_snake_case( ) ).
+      )->map( zcl_abapgit_ajson_mapper_lib=>create_to_snake_case( ) ).
 
     map2abap_original_language( CHANGING co_ajson = lo_ajson ).
     set_defaults( EXPORTING it_defaults = iv_defaults
@@ -164,7 +164,7 @@ CLASS zcl_abapgit_json_handler IMPLEMENTATION.
 
     lv_bcp47_language = co_ajson->get_string( '/header/original_language' ).
 
-    lv_original_language = zcl_abapgit_convert=>language_bcp47_to_sap1( lv_bcp47_language ).
+    lv_original_language = zcl_abapgit_convert_language=>bcp47_to_sap1( lv_bcp47_language ).
 
     co_ajson->set_string( iv_path = '/header/original_language'
                           iv_val  = lv_original_language ).
@@ -217,8 +217,11 @@ CLASS zcl_abapgit_json_handler IMPLEMENTATION.
 
 
     lv_original_language = co_ajson->get_string( '/header/originalLanguage' ).
+    IF lv_original_language IS INITIAL.
+      RETURN.
+    ENDIF.
 
-    lv_bcp47_language = zcl_abapgit_convert=>language_sap1_to_bcp47( lv_original_language ).
+    lv_bcp47_language = zcl_abapgit_convert_language=>sap1_to_bcp47( lv_original_language ).
 
     co_ajson->set_string( iv_path = '/header/originalLanguage'
                           iv_val  = lv_bcp47_language ).
@@ -239,7 +242,7 @@ CLASS zcl_abapgit_json_handler IMPLEMENTATION.
     lo_ajson = zcl_abapgit_ajson=>new( iv_keep_item_order = abap_true
       )->set( iv_path = '/'
               iv_val  = iv_data
-      )->map( zcl_abapgit_ajson_mapping=>create_to_camel_case( ) ).
+      )->map( zcl_abapgit_ajson_mapper_lib=>create_to_camel_case( ) ).
 
     map2json_original_language( CHANGING co_ajson = lo_ajson ).
     map2json_abap_language_version( CHANGING co_ajson = lo_ajson ).

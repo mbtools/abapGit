@@ -6,12 +6,7 @@ CLASS zcl_abapgit_gui_chunk_lib DEFINITION
   PUBLIC SECTION.
 
     TYPES:
-      BEGIN OF ty_event_signature,
-        method TYPE string,
-        name   TYPE string,
-      END OF  ty_event_signature .
-
-    TYPES:
+      ty_char1 TYPE c LENGTH 1,
       BEGIN OF ty_col_spec,
         tech_name      TYPE string,
         display_name   TYPE string,
@@ -45,14 +40,16 @@ CLASS zcl_abapgit_gui_chunk_lib DEFINITION
         !iv_interactive_branch   TYPE abap_bool DEFAULT abap_false
         !iv_interactive_favorite TYPE abap_bool DEFAULT abap_true
         !io_news                 TYPE REF TO zcl_abapgit_repo_news OPTIONAL
+        !iv_sci_result           TYPE zif_abapgit_definitions=>ty_sci_result
+          DEFAULT zif_abapgit_definitions=>c_sci_result-no_run
       RETURNING
         VALUE(ri_html)           TYPE REF TO zif_abapgit_html
       RAISING
         zcx_abapgit_exception .
     CLASS-METHODS render_item_state
       IMPORTING
-        !iv_lstate     TYPE char1
-        !iv_rstate     TYPE char1
+        !iv_lstate     TYPE ty_char1
+        !iv_rstate     TYPE ty_char1
       RETURNING
         VALUE(rv_html) TYPE string .
     CLASS-METHODS render_js_error_banner
@@ -89,6 +86,11 @@ CLASS zcl_abapgit_gui_chunk_lib DEFINITION
         !iv_text       TYPE string
       RETURNING
         VALUE(ri_html) TYPE REF TO zif_abapgit_html .
+    CLASS-METHODS render_main_language_warning
+      IMPORTING
+        !iv_main_language TYPE spras
+      RETURNING
+        VALUE(ri_html)    TYPE REF TO zif_abapgit_html .
     CLASS-METHODS render_infopanel
       IMPORTING
         !iv_div_id     TYPE string
@@ -101,11 +103,6 @@ CLASS zcl_abapgit_gui_chunk_lib DEFINITION
         VALUE(ri_html) TYPE REF TO zif_abapgit_html
       RAISING
         zcx_abapgit_exception .
-    CLASS-METHODS render_event_as_form
-      IMPORTING
-        !is_event      TYPE ty_event_signature
-      RETURNING
-        VALUE(ri_html) TYPE REF TO zif_abapgit_html .
     CLASS-METHODS render_repo_palette
       IMPORTING
         iv_action      TYPE string
@@ -157,6 +154,7 @@ CLASS zcl_abapgit_gui_chunk_lib DEFINITION
         !iv_obj_name    TYPE zif_abapgit_definitions=>ty_repo_item-obj_name OPTIONAL
         !iv_interactive TYPE abap_bool DEFAULT abap_true
         !iv_icon_only   TYPE abap_bool DEFAULT abap_false
+        !iv_description TYPE string OPTIONAL
       RETURNING
         VALUE(ri_html)  TYPE REF TO zif_abapgit_html
       RAISING
@@ -221,7 +219,6 @@ CLASS zcl_abapgit_gui_chunk_lib DEFINITION
           PREFERRED PARAMETER is_item
       RETURNING
         VALUE(rv_html) TYPE string.
-
   PROTECTED SECTION.
 
     CLASS-METHODS render_repo_top_commit_hash
@@ -262,21 +259,7 @@ CLASS zcl_abapgit_gui_chunk_lib IMPLEMENTATION.
 
   METHOD class_constructor.
 
-    DATA lv_fm TYPE string.
-    lv_fm = 'GET_SYSTEM_TIMEZONE'.
-
-    TRY.
-        CALL METHOD ('CL_ABAP_TSTMP')=>get_system_timezone
-          RECEIVING
-            system_timezone = gv_time_zone.
-      CATCH cx_sy_dyn_call_illegal_method.
-        CALL FUNCTION lv_fm
-          IMPORTING
-            timezone            = gv_time_zone
-          EXCEPTIONS
-            customizing_missing = 1
-            OTHERS              = 2 ##FM_SUBRC_OK.
-    ENDTRY.
+    gv_time_zone = zcl_abapgit_time_date=>get_system_timezone( ).
 
   ENDMETHOD.
 
@@ -362,6 +345,7 @@ CLASS zcl_abapgit_gui_chunk_lib IMPLEMENTATION.
       lv_selected_commit  TYPE string,
       lv_commit_short_sha TYPE string,
       lv_text             TYPE string,
+      lv_act              TYPE string,
       lv_icon             TYPE string,
       lv_hint             TYPE string,
       lv_class            TYPE string,
@@ -398,15 +382,18 @@ CLASS zcl_abapgit_gui_chunk_lib IMPLEMENTATION.
         lv_class = 'branch branch_branch'.
         lv_icon  = 'code-branch/grey70'.
         lv_hint  = 'Current branch'.
+        lv_act   = zif_abapgit_definitions=>c_action-git_branch_switch.
       WHEN zif_abapgit_git_definitions=>c_git_branch_type-annotated_tag
         OR zif_abapgit_git_definitions=>c_git_branch_type-lightweight_tag.
         lv_class = 'branch'.
         lv_icon  = 'tag-solid/grey70'.
         lv_hint  = 'Current tag'.
+        lv_act   = zif_abapgit_definitions=>c_action-git_tag_switch.
       WHEN OTHERS.
         lv_class = 'branch branch_branch'.
         lv_icon  = 'code-branch/grey70'.
         lv_hint  = 'Current commit'.
+        lv_act   = zif_abapgit_definitions=>c_action-repo_remote_settings.
     ENDCASE.
 
     CREATE OBJECT ri_html TYPE zcl_abapgit_html.
@@ -414,7 +401,7 @@ CLASS zcl_abapgit_gui_chunk_lib IMPLEMENTATION.
     ri_html->add_icon( iv_name = lv_icon
                        iv_hint = lv_hint ).
     IF iv_interactive = abap_true.
-      ri_html->add_a( iv_act = |{ zif_abapgit_definitions=>c_action-git_branch_switch }?key={ lv_key }|
+      ri_html->add_a( iv_act = |{ lv_act }?key={ lv_key }|
                       iv_txt = lv_text ).
     ELSE.
       ri_html->add( lv_text ).
@@ -563,16 +550,6 @@ CLASS zcl_abapgit_gui_chunk_lib IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD render_event_as_form.
-
-    CREATE OBJECT ri_html TYPE zcl_abapgit_html.
-
-    ri_html->add(
-      |<form id="form_{ is_event-name }" method="{ is_event-method }" action="sapevent:{ is_event-name }"></form>| ).
-
-  ENDMETHOD.
-
-
   METHOD render_help_hint.
 
     DATA li_html TYPE REF TO zif_abapgit_html.
@@ -645,7 +622,7 @@ CLASS zcl_abapgit_gui_chunk_lib IMPLEMENTATION.
 
     DATA: lv_system TYPE string.
 
-    FIELD-SYMBOLS <lv_state> TYPE char1.
+    FIELD-SYMBOLS <lv_state> TYPE ty_char1.
 
 
     rv_html = '<span class="state-block">'.
@@ -752,6 +729,26 @@ CLASS zcl_abapgit_gui_chunk_lib IMPLEMENTATION.
     APPEND `</ul>` TO lt_fragments.
 
     rv_html = concat_lines_of( lt_fragments ).
+
+  ENDMETHOD.
+
+
+  METHOD render_main_language_warning.
+
+    DATA lv_main_language TYPE string.
+    DATA lv_logon_language TYPE string.
+
+    CREATE OBJECT ri_html TYPE zcl_abapgit_html.
+
+    IF iv_main_language <> sy-langu.
+      lv_main_language = |{ zcl_abapgit_convert_language=>sap1_to_text( iv_main_language ) } |
+        && |({ zcl_abapgit_convert_language=>conversion_exit_isola_output( iv_main_language ) })|.
+      lv_logon_language = |{ zcl_abapgit_convert_language=>sap1_to_text( sy-langu ) } |
+        && |({ zcl_abapgit_convert_language=>conversion_exit_isola_output( sy-langu ) })|.
+      ri_html->add( render_warning_banner(
+        |Caution: Main language of the repo is { lv_main_language }, |
+        && |but you're logged on in { lv_logon_language }| ) ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -1024,6 +1021,11 @@ CLASS zcl_abapgit_gui_chunk_lib IMPLEMENTATION.
 
     ri_html->add( '<td class="repo_attr right">' ).
 
+    " SCI result
+    render_sci_result(
+      ii_html       = ri_html
+      iv_sci_result = iv_sci_result ).
+
     " Fav
     IF abap_true = zcl_abapgit_persist_factory=>get_user( )->is_favorite_repo( ii_repo->get_key( ) ).
       lv_icon = 'star/blue'.
@@ -1295,7 +1297,11 @@ CLASS zcl_abapgit_gui_chunk_lib IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    lv_title = zcl_abapgit_factory=>get_cts_api( )->read_description( iv_transport ).
+    IF iv_description IS SUPPLIED.
+      lv_title = iv_description.
+    ELSE.
+      lv_title = zcl_abapgit_factory=>get_cts_api( )->read_description( iv_transport ).
+    ENDIF.
 
     lv_jump = |{ zif_abapgit_definitions=>c_action-jump_transport }?transport={ iv_transport }|.
 
@@ -1358,7 +1364,8 @@ CLASS zcl_abapgit_gui_chunk_lib IMPLEMENTATION.
                         iv_title = lv_title
                         iv_txt   = |{ iv_username }| ).
       ELSE.
-        ri_html->add( iv_username ).
+        " own tag, so the stage filter can mark the name without dropping the icon
+        ri_html->add( |<span>{ iv_username }</span>| ).
       ENDIF.
 
       ri_html->add( '</span>' ).

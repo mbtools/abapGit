@@ -184,23 +184,22 @@ CLASS zcl_abapgit_object_intf IMPLEMENTATION.
         iv_id          = c_longtext_id-interface
         iv_object_name = lv_object
         iv_language    = mv_language ).
-      RETURN.
-    ENDIF.
-
-    mi_object_oriented_object_fct->create_documentation(
-      it_lines       = is_docu-lines
-      iv_id          = c_longtext_id-interface
-      iv_object_name = lv_object
-      iv_language    = mv_language ).
-
-    LOOP AT is_docu-i18n_lines INTO ls_i18n_lines.
+    ELSE.
       mi_object_oriented_object_fct->create_documentation(
-        it_lines         = ls_i18n_lines-lines
-        iv_id            = c_longtext_id-interface
-        iv_object_name   = lv_object
-        iv_language      = ls_i18n_lines-language
-        iv_no_masterlang = abap_true ).
-    ENDLOOP.
+        it_lines       = is_docu-lines
+        iv_id          = c_longtext_id-interface
+        iv_object_name = lv_object
+        iv_language    = mv_language ).
+
+      LOOP AT is_docu-i18n_lines INTO ls_i18n_lines.
+        mi_object_oriented_object_fct->create_documentation(
+          it_lines         = ls_i18n_lines-lines
+          iv_id            = c_longtext_id-interface
+          iv_object_name   = lv_object
+          iv_language      = ls_i18n_lines-language
+          iv_no_masterlang = abap_true ).
+      ENDLOOP.
+    ENDIF.
 
     deserialize_longtexts(
       ii_xml           = ii_xml
@@ -312,7 +311,7 @@ CLASS zcl_abapgit_object_intf IMPLEMENTATION.
     DELETE ADJACENT DUPLICATES FROM lt_unique_language.
 
     LOOP AT lt_unique_language INTO lv_unique.
-      lv_sap2 = zcl_abapgit_convert=>language_sap1_to_sap2( lv_unique ).
+      lv_sap2 = zcl_abapgit_convert_language=>sap1_to_sap2( lv_unique ).
       APPEND lv_sap2 TO rs_result.
     ENDLOOP.
 
@@ -482,7 +481,9 @@ CLASS zcl_abapgit_object_intf IMPLEMENTATION.
       lt_langu_additional          TYPE zif_abapgit_lang_definitions=>ty_langus,
       lt_i18n_file                 TYPE zif_abapgit_i18n_file=>ty_table_of,
       lo_i18n_file                 TYPE REF TO zif_abapgit_i18n_file,
-      lt_languages_for_translation TYPE zif_abapgit_definitions=>ty_languages.
+      lt_languages_for_translation TYPE zif_abapgit_definitions=>ty_languages,
+      lt_longtext_ids              TYPE zif_abapgit_longtexts=>ty_longtext_ids,
+      ls_longtext_id               LIKE LINE OF lt_longtext_ids.
 
     ls_clskey-clsname = ms_item-obj_name.
 
@@ -537,20 +538,21 @@ CLASS zcl_abapgit_object_intf IMPLEMENTATION.
       io_xml->add( iv_name = 'I18N_LINES'
                    ig_data = ls_intf-docu-i18n_lines ).
 
-      serialize_longtexts(
-        ii_xml           = io_xml
-        iv_longtext_name = c_longtext_name-attributes
-        iv_longtext_id   = c_longtext_id-attributes ).
+      ls_longtext_id-id   = c_longtext_id-attributes.
+      ls_longtext_id-name = c_longtext_name-attributes.
+      APPEND ls_longtext_id TO lt_longtext_ids.
 
-      serialize_longtexts(
-        ii_xml           = io_xml
-        iv_longtext_name = c_longtext_name-methods
-        iv_longtext_id   = c_longtext_id-methods ).
+      ls_longtext_id-id   = c_longtext_id-methods.
+      ls_longtext_id-name = c_longtext_name-methods.
+      APPEND ls_longtext_id TO lt_longtext_ids.
 
-      serialize_longtexts(
-        ii_xml           = io_xml
-        iv_longtext_name = c_longtext_name-events
-        iv_longtext_id   = c_longtext_id-events ).
+      ls_longtext_id-id   = c_longtext_id-events.
+      ls_longtext_id-name = c_longtext_name-events.
+      APPEND ls_longtext_id TO lt_longtext_ids.
+
+      serialize_longtexts_multiple(
+        ii_xml          = io_xml
+        it_longtext_ids = lt_longtext_ids ).
 
     ENDIF.
 
@@ -700,20 +702,26 @@ CLASS zcl_abapgit_object_intf IMPLEMENTATION.
   METHOD zif_abapgit_object~exists.
 
     DATA: ls_class_key TYPE seoclskey,
-          lv_category  TYPE seoclassdf-category.
+          lv_category  TYPE seoclassdf-category,
+          lv_clsproxy  TYPE seoclassdf-clsproxy.
 
     ls_class_key-clsname = ms_item-obj_name.
 
     rv_bool = mi_object_oriented_object_fct->exists( ls_class_key-clsname ).
 
     IF rv_bool = abap_true.
-      SELECT SINGLE category FROM seoclassdf INTO lv_category
+      " Query without OR so the generic SEOCLASSDF table buffer is used
+      SELECT SINGLE category clsproxy FROM seoclassdf INTO (lv_category, lv_clsproxy)
         WHERE clsname = ls_class_key-clsname
-        AND ( version = '1'
-        OR version = '0' ) ##WARN_OK.                   "#EC CI_GENBUFF
+          AND version = seoc_version_active.
+      IF sy-subrc <> 0.
+        SELECT SINGLE category clsproxy FROM seoclassdf INTO (lv_category, lv_clsproxy)
+          WHERE clsname = ls_class_key-clsname
+            AND version = seoc_version_inactive.
+      ENDIF.
       IF sy-subrc = 0 AND lv_category = seoc_category_webdynpro_class.
         rv_bool = abap_false.
-      ELSE.
+      ELSEIF sy-subrc <> 0 OR lv_clsproxy = abap_true.
         SELECT SINGLE obj_name FROM sproxhdr INTO ls_class_key-clsname
           WHERE object = 'INTF' AND obj_name = ls_class_key-clsname.
         IF sy-subrc = 0.

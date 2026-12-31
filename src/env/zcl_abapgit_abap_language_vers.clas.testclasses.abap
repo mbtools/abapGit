@@ -100,9 +100,6 @@ CLASS ltcl_abap_language_version DEFINITION FOR TESTING RISK LEVEL HARMLESS
       set_environment
         IMPORTING
           iv_is_cloud TYPE abap_bool,
-      set_features
-        IMPORTING
-          iv_features TYPE string,
       repo_setting_test
         IMPORTING
           iv_version TYPE string
@@ -122,11 +119,11 @@ CLASS ltcl_abap_language_version DEFINITION FOR TESTING RISK LEVEL HARMLESS
           iv_new      TYPE abap_bool.
 
     METHODS:
-      repo_setting_feature_off FOR TESTING,
-      repo_setting_feature_on FOR TESTING,
-      object_type_feature_off FOR TESTING,
-      object_type_feature_on FOR TESTING,
+      repo_setting FOR TESTING,
+      object_type FOR TESTING,
       is_import_allowed FOR TESTING,
+      get_repo_abap_language_version FOR TESTING,
+      get_package_abap_language_vers FOR TESTING,
       check_abap_language_vers_same FOR TESTING RAISING zcx_abapgit_exception,
       check_abap_language_vers_diff FOR TESTING.
 
@@ -163,10 +160,6 @@ CLASS ltcl_abap_language_version IMPLEMENTATION.
     mo_environment->set_cloud( iv_is_cloud ).
   ENDMETHOD.
 
-  METHOD set_features.
-    mi_persistency->read( )->set_experimental_features( iv_features ).
-  ENDMETHOD.
-
   METHOD repo_setting_test.
 
     init( iv_version ).
@@ -189,29 +182,9 @@ CLASS ltcl_abap_language_version IMPLEMENTATION.
 
   ENDMETHOD.
 
-  METHOD repo_setting_feature_off.
+  METHOD repo_setting.
 
     DATA lv_version TYPE string.
-
-    " If experimental feature is off, repo setting is not taken into consideration
-    set_features( '' ).
-
-    LOOP AT mt_versions INTO lv_version.
-
-      repo_setting_test(
-        iv_version = lv_version
-        iv_exp     = zcl_abapgit_abap_language_vers=>c_any_abap_language_version ).
-
-    ENDLOOP.
-
-  ENDMETHOD.
-
-  METHOD repo_setting_feature_on.
-
-    DATA lv_version TYPE string.
-
-    " If experimental feature is on, repo setting is returned
-    set_features( zcl_abapgit_abap_language_vers=>c_feature_flag ).
 
     LOOP AT mt_versions INTO lv_version.
 
@@ -300,32 +273,9 @@ CLASS ltcl_abap_language_version IMPLEMENTATION.
 
   ENDMETHOD.
 
-  METHOD object_type_feature_off.
+  METHOD object_type.
 
     DATA lv_version TYPE string.
-
-    " If experimental feature is off, repo setting is ignored
-    set_features( '' ).
-
-    LOOP AT mt_versions INTO lv_version.
-
-      object_type_test(
-        iv_version      = lv_version
-        iv_standard     = zcl_abapgit_abap_language_vers=>c_any_abap_language_version
-        iv_standard_src = zcl_abapgit_abap_language_vers=>c_any_abap_language_version
-        iv_cloud        = zcl_abapgit_abap_language_vers=>c_any_abap_language_version
-        iv_cloud_src    = zcl_abapgit_abap_language_vers=>c_any_abap_language_version ).
-
-    ENDLOOP.
-
-  ENDMETHOD.
-
-  METHOD object_type_feature_on.
-
-    DATA lv_version TYPE string.
-
-    " If experimental feature is on, repo setting is ignored but package setting is returned
-    set_features( zcl_abapgit_abap_language_vers=>c_feature_flag ).
 
     LOOP AT mt_versions INTO lv_version.
 
@@ -464,6 +414,87 @@ CLASS ltcl_abap_language_version IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD get_repo_abap_language_version.
+
+    DATA lv_version TYPE string.
+
+    LOOP AT mt_versions INTO lv_version.
+
+      init( lv_version ).
+
+      CASE lv_version.
+        WHEN zif_abapgit_dot_abapgit=>c_abap_language_version-undefined.
+
+          cl_abap_unit_assert=>assert_equals(
+            act = mo_cut->get_repo_abap_language_version( )
+            exp = zcl_abapgit_abap_language_vers=>c_any_abap_language_version ).
+
+        WHEN zif_abapgit_dot_abapgit=>c_abap_language_version-ignore.
+
+          cl_abap_unit_assert=>assert_equals(
+            act = mo_cut->get_repo_abap_language_version( )
+            exp = zcl_abapgit_abap_language_vers=>c_no_abap_language_version ).
+
+        WHEN zif_abapgit_dot_abapgit=>c_abap_language_version-standard.
+
+          cl_abap_unit_assert=>assert_equals(
+            act = mo_cut->get_repo_abap_language_version( )
+            exp = zif_abapgit_aff_types_v1=>co_abap_language_version_src-standard ).
+
+        WHEN zif_abapgit_dot_abapgit=>c_abap_language_version-key_user.
+
+          cl_abap_unit_assert=>assert_equals(
+            act = mo_cut->get_repo_abap_language_version( )
+            exp = zif_abapgit_aff_types_v1=>co_abap_language_version-key_user ).
+
+        WHEN zif_abapgit_dot_abapgit=>c_abap_language_version-cloud_development.
+
+          cl_abap_unit_assert=>assert_equals(
+            act = mo_cut->get_repo_abap_language_version( )
+            exp = zif_abapgit_aff_types_v1=>co_abap_language_version-cloud_development ).
+
+      ENDCASE.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD get_package_abap_language_vers.
+
+    DATA lv_version TYPE string.
+
+    LOOP AT mt_versions INTO lv_version.
+
+      init( lv_version ).
+
+      CASE lv_version.
+        WHEN zif_abapgit_dot_abapgit=>c_abap_language_version-undefined
+          OR zif_abapgit_dot_abapgit=>c_abap_language_version-ignore
+          OR zif_abapgit_dot_abapgit=>c_abap_language_version-standard.
+
+          cl_abap_unit_assert=>assert_equals(
+            act = mo_cut->get_package_abap_language_vers( )
+            exp = zif_abapgit_aff_types_v1=>co_abap_language_version-standard ).
+
+        WHEN zif_abapgit_dot_abapgit=>c_abap_language_version-key_user.
+
+          cl_abap_unit_assert=>assert_equals(
+            act = mo_cut->get_package_abap_language_vers( )
+            exp = zif_abapgit_aff_types_v1=>co_abap_language_version-key_user ).
+
+        WHEN zif_abapgit_dot_abapgit=>c_abap_language_version-cloud_development.
+
+          cl_abap_unit_assert=>assert_equals(
+            act = mo_cut->get_package_abap_language_vers( )
+            exp = zif_abapgit_aff_types_v1=>co_abap_language_version-cloud_development ).
+
+      ENDCASE.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
   METHOD check_abap_language_vers_same.
 
     DATA ls_item TYPE zif_abapgit_definitions=>ty_item.
@@ -475,6 +506,15 @@ CLASS ltcl_abap_language_version IMPLEMENTATION.
     " Does not throw
     zcl_abapgit_abap_language_vers=>check_abap_language_version(
       iv_abap_language_version = zif_abapgit_aff_types_v1=>co_abap_language_version-standard
+      is_item                  = ls_item ).
+
+    ls_item-obj_type              = 'DEVC'.
+    ls_item-obj_name              = 'ZTEST'.
+    ls_item-abap_language_version = zif_abapgit_aff_types_v1=>co_abap_language_version-standard.
+
+    " Does not throw
+    zcl_abapgit_abap_language_vers=>check_abap_language_version(
+      iv_abap_language_version = zif_abapgit_aff_types_v1=>co_abap_language_version_src-standard
       is_item                  = ls_item ).
 
   ENDMETHOD.

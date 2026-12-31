@@ -220,6 +220,7 @@ CLASS zcl_abapgit_object_dtdc IMPLEMENTATION.
 
     IF mi_wb_object_operator IS BOUND.
       ri_wb_object_operator = mi_wb_object_operator.
+      RETURN.
     ENDIF.
 
     ls_object_type-objtype_tr = 'DTDC'.
@@ -404,6 +405,19 @@ CLASS zcl_abapgit_object_dtdc IMPLEMENTATION.
       CATCH cx_swb_exception.
         rv_bool = abap_false.
     ENDTRY.
+
+    IF rv_bool = abap_false.
+      TRY.
+          mi_persistence->get(
+            p_object_key           = mv_dynamic_cache_key
+            p_version              = 'I'
+            p_existence_check_only = abap_true ).
+          rv_bool = abap_true.
+
+        CATCH cx_swb_exception.
+          rv_bool = abap_false.
+      ENDTRY.
+    ENDIF.
 
   ENDMETHOD.
 
