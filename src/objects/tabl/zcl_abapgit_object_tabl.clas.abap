@@ -12,6 +12,7 @@ CLASS zcl_abapgit_object_tabl DEFINITION
     "! get additional data like table authorization group
     "! @parameter iv_tabname | name of the table
     METHODS read_extras IMPORTING iv_tabname            TYPE ddobjname
+                                  is_dd02v              TYPE dd02v OPTIONAL
                         RETURNING VALUE(rs_tabl_extras) TYPE zif_abapgit_object_tabl=>ty_tabl_extras
                         RAISING   zcx_abapgit_exception.
 
@@ -452,7 +453,11 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
 
     SELECT SINGLE * FROM tddat INTO rs_tabl_extras-tddat WHERE tabname = iv_tabname.
 
-    rs_tabl_extras-abap_language_version = get_abap_language_version( ).
+    IF is_dd02v IS SUPPLIED.
+      rs_tabl_extras-abap_language_version = get_abap_language_version( is_dd02v ).
+    ELSE.
+      rs_tabl_extras-abap_language_version = get_abap_language_version( ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -521,12 +526,9 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
   METHOD serialize_texts.
 
     DATA: lv_name            TYPE ddobjname,
-          lv_index           TYPE i,
-          ls_dd02v           TYPE dd02v,
           lt_language_filter TYPE zif_abapgit_environment=>ty_system_language_filter.
 
-    FIELD-SYMBOLS: <lv_lang>      LIKE LINE OF cs_internal-i18n_langs,
-                   <ls_dd02_text> LIKE LINE OF cs_internal-dd02_texts.
+    FIELD-SYMBOLS <ls_dd02_text> LIKE LINE OF cs_internal-dd02_texts.
 
     IF mo_i18n_params->ms_params-main_language_only = abap_true.
       RETURN.
@@ -537,35 +539,19 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
     " Collect additional languages, skip main lang - it was serialized already
     lt_language_filter = mo_i18n_params->build_language_filter( ).
 
-    SELECT DISTINCT ddlanguage AS langu INTO TABLE cs_internal-i18n_langs
-      FROM dd02v
+    SELECT ddlanguage ddtext
+      FROM dd02t
+      INTO TABLE cs_internal-dd02_texts
       WHERE tabname = lv_name
       AND ddlanguage IN lt_language_filter
       AND ddlanguage <> mv_language
-      ORDER BY langu.                                     "#EC CI_SUBRC
+      AND as4local = 'A'
+      AND as4vers = '0000'
+      ORDER BY PRIMARY KEY.                               "#EC CI_SUBRC
 
-    LOOP AT cs_internal-i18n_langs ASSIGNING <lv_lang>.
-      lv_index = sy-tabix.
-      CALL FUNCTION 'DDIF_TABL_GET'
-        EXPORTING
-          name          = lv_name
-          langu         = <lv_lang>
-        IMPORTING
-          dd02v_wa      = ls_dd02v
-        EXCEPTIONS
-          illegal_input = 1
-          OTHERS        = 2.
-      IF sy-subrc <> 0 OR ls_dd02v-ddlanguage IS INITIAL.
-        DELETE cs_internal-i18n_langs INDEX lv_index. " Don't save this lang
-        CONTINUE.
-      ENDIF.
-
-      APPEND INITIAL LINE TO cs_internal-dd02_texts ASSIGNING <ls_dd02_text>.
-      MOVE-CORRESPONDING ls_dd02v TO <ls_dd02_text>.
+    LOOP AT cs_internal-dd02_texts ASSIGNING <ls_dd02_text>.
+      APPEND <ls_dd02_text>-ddlanguage TO cs_internal-i18n_langs.
     ENDLOOP.
-
-    SORT cs_internal-i18n_langs ASCENDING.
-    SORT cs_internal-dd02_texts BY ddlanguage ASCENDING.
 
   ENDMETHOD.
 
@@ -788,7 +774,11 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
       EXCEPTIONS
         not_found = 1
         OTHERS    = 2.
-    IF sy-subrc <> 0.
+    IF sy-subrc = 0 AND ls_x030l-tabtype = 'E'.
+      " then its a data element
+      rv_bool = abap_false.
+      RETURN.
+    ELSEIF sy-subrc <> 0.
       " Check for new, inactive, or modified versions that might not be in nametab
       SELECT SINGLE tabname FROM dd02l INTO lv_tabname
         WHERE tabname = lv_tabname.                     "#EC CI_NOORDER
@@ -1002,7 +992,9 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
 
     serialize_idoc_segment( CHANGING cs_internal = ls_internal ).
 
-    ls_internal-extras = read_extras( lv_name ).
+    ls_internal-extras = read_extras(
+      iv_tabname = lv_name
+      is_dd02v   = ls_internal-dd02v ).
 
     lcl_tabl_xml=>add(
       io_xml      = io_xml

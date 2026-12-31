@@ -49,6 +49,17 @@ CLASS zcl_abapgit_gui_page_addonline DEFINITION
     DATA mo_form_data TYPE REF TO zcl_abapgit_string_map .
     DATA mo_form_util TYPE REF TO zcl_abapgit_html_form_utils.
     DATA mo_validation_log TYPE REF TO zcl_abapgit_string_map .
+    DATA mo_popup_picklist TYPE REF TO zcl_abapgit_gui_picklist.
+
+    METHODS choose_branch
+      IMPORTING
+        iv_is_return TYPE abap_bool DEFAULT abap_false
+      RAISING
+        zcx_abapgit_exception.
+
+    METHODS handle_picklist_state
+      RAISING
+        zcx_abapgit_exception.
 
     METHODS validate_form
       IMPORTING
@@ -63,6 +74,12 @@ CLASS zcl_abapgit_gui_page_addonline DEFINITION
         VALUE(ro_form) TYPE REF TO zcl_abapgit_html_form.
 
     METHODS choose_labels
+      RAISING
+        zcx_abapgit_exception.
+
+    METHODS open_create_package
+      RETURNING
+        VALUE(rs_handled) TYPE zif_abapgit_gui_event_handler=>ty_handling_result
       RAISING
         zcx_abapgit_exception.
 
@@ -86,6 +103,63 @@ CLASS zcl_abapgit_gui_page_addonline IMPLEMENTATION.
     mo_form_data->set(
       iv_key = c_id-labels
       iv_val = lv_new_labels ).
+
+  ENDMETHOD.
+
+
+  METHOD choose_branch.
+
+    DATA ls_branch          TYPE zif_abapgit_git_definitions=>ty_git_branch.
+    DATA lv_popup_cancelled TYPE abap_bool.
+
+    IF iv_is_return = abap_false.
+
+      mo_validation_log = validate_form( mo_form_data ).
+      IF mo_validation_log->has( c_id-url ) = abap_true.
+        mo_validation_log->set(
+          iv_key = c_id-branch_name
+          iv_val = 'Check URL issues' ).
+        RETURN.
+      ENDIF.
+
+      mo_popup_picklist = zcl_abapgit_popup_branch_list=>create(
+        mo_form_data->get( c_id-url )
+        )->create_picklist(
+        )->set_id( c_event-choose_branch
+        )->set_in_page( ).
+
+    ELSE.
+
+      lv_popup_cancelled = mo_popup_picklist->was_cancelled( ).
+      IF lv_popup_cancelled = abap_false.
+        mo_popup_picklist->get_result_item( CHANGING cs_selected = ls_branch ).
+        IF ls_branch IS NOT INITIAL.
+          mo_form_data->set(
+            iv_key = c_id-branch_name
+            iv_val = ls_branch-display_name ).
+        ENDIF.
+      ENDIF.
+
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD handle_picklist_state.
+
+    IF mo_popup_picklist IS BOUND AND
+      ( mo_popup_picklist->is_fulfilled( ) = abap_true OR mo_popup_picklist->is_in_page( ) = abap_false ).
+      " Picklist is either fulfilled OR
+      " it was on its own page and user went back from it via F3/ESC and the picklist had no "graceful back" handler
+      CASE mo_popup_picklist->id( ).
+        WHEN c_event-choose_branch.
+          choose_branch( abap_true ).
+        WHEN OTHERS.
+          zcx_abapgit_exception=>raise( |Unexpected picklist id { mo_popup_picklist->id( ) }| ).
+      ENDCASE.
+
+      CLEAR mo_popup_picklist.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -115,8 +189,8 @@ CLASS zcl_abapgit_gui_page_addonline IMPLEMENTATION.
   METHOD get_form_schema.
 
     ro_form = zcl_abapgit_html_form=>create(
-                iv_form_id   = 'add-repo-online-form'
-                iv_help_page = 'https://docs.abapgit.org/guide-online-install.html' ).
+      iv_form_id   = 'add-repo-online-form'
+      iv_help_page = 'https://docs.abapgit.org/guide-online-install.html' ).
 
     ro_form->text(
       iv_name        = c_id-url
@@ -172,28 +246,26 @@ CLASS zcl_abapgit_gui_page_addonline IMPLEMENTATION.
       iv_label       = 'Serialize Main Language Only'
       iv_hint        = 'Ignore translations, serialize just main language' ).
 
-    IF zcl_abapgit_feature=>is_enabled( zcl_abapgit_abap_language_vers=>c_feature_flag ) = abap_true.
-      ro_form->radio(
-        iv_name        = c_id-abap_lang_vers
-        iv_default_value = ''
-        iv_label       = 'ABAP Language Version'
-        iv_hint        = 'Define the ABAP language version for objects in the repository'
-      )->option(
-        iv_label       = 'Any'
-        iv_value       = ''
-      )->option(
-        iv_label       = 'Ignore'
-        iv_value       = zif_abapgit_dot_abapgit=>c_abap_language_version-ignore
-      )->option(
-        iv_label       = 'Standard'
-        iv_value       = zif_abapgit_dot_abapgit=>c_abap_language_version-standard
-      )->option(
-        iv_label       = 'For Key Users'
-        iv_value       = zif_abapgit_dot_abapgit=>c_abap_language_version-key_user
-      )->option(
-        iv_label       = 'For Cloud Development'
-        iv_value       = zif_abapgit_dot_abapgit=>c_abap_language_version-cloud_development ).
-    ENDIF.
+    ro_form->radio(
+      iv_name        = c_id-abap_lang_vers
+      iv_default_value = ''
+      iv_label       = 'ABAP Language Version'
+      iv_hint        = 'Define the ABAP language version for objects in the repository'
+    )->option(
+      iv_label       = 'Any'
+      iv_value       = ''
+    )->option(
+      iv_label       = 'Ignore'
+      iv_value       = zif_abapgit_dot_abapgit=>c_abap_language_version-ignore
+    )->option(
+      iv_label       = 'Standard'
+      iv_value       = zif_abapgit_dot_abapgit=>c_abap_language_version-standard
+    )->option(
+      iv_label       = 'For Key Users'
+      iv_value       = zif_abapgit_dot_abapgit=>c_abap_language_version-key_user
+    )->option(
+      iv_label       = 'For Cloud Development'
+      iv_value       = zif_abapgit_dot_abapgit=>c_abap_language_version-cloud_development ).
 
     ro_form->command(
       iv_label       = 'Create Online Repo'
@@ -208,6 +280,17 @@ CLASS zcl_abapgit_gui_page_addonline IMPLEMENTATION.
     )->command(
       iv_label       = 'Back'
       iv_action      = zif_abapgit_definitions=>c_action-go_back ).
+
+  ENDMETHOD.
+
+
+  METHOD open_create_package.
+
+    rs_handled-page  = zcl_abapgit_gui_page_cpackage=>create(
+      iv_name         = |{ mo_form_data->get( c_id-package ) }|
+      io_caller_form  = mo_form_data
+      iv_caller_field = c_id-package ).
+    rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page.
 
   ENDMETHOD.
 
@@ -274,21 +357,25 @@ CLASS zcl_abapgit_gui_page_addonline IMPLEMENTATION.
     DATA ls_repo_params TYPE zif_abapgit_services_repo=>ty_repo_params.
     DATA li_new_repo    TYPE REF TO zif_abapgit_repo.
     DATA lv_package     TYPE devclass.
+    DATA lx_missing     TYPE REF TO zcx_abapgit_package_missing.
 
     mo_form_data = mo_form_util->normalize( ii_event->form_data( ) ).
 
     CASE ii_event->mv_action.
       WHEN c_event-create_package.
         lv_package = mo_form_data->get( c_id-package ).
-        IF zcl_abapgit_factory=>get_sap_package( lv_package )->exists( ) = abap_true.
+        IF lv_package IS NOT INITIAL
+            AND zcl_abapgit_factory=>get_sap_package( lv_package )->exists( ) = abap_true.
           zcx_abapgit_exception=>raise( |Package { lv_package } already exists| ).
         ENDIF.
-        rs_handled-page  = zcl_abapgit_gui_page_cpackage=>create( lv_package ).
-        rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page.
+        rs_handled = open_create_package( ).
 
       WHEN c_event-create_repo.
 
-        rs_handled-page  = zcl_abapgit_gui_page_cr_repo=>create( mo_form_data->get( c_id-url ) ).
+        rs_handled-page  = zcl_abapgit_gui_page_cr_repo=>create(
+          iv_url          = mo_form_data->get( c_id-url )
+          io_caller_form  = mo_form_data
+          iv_caller_field = c_id-url ).
         rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page.
 
       WHEN c_event-choose_package.
@@ -305,29 +392,8 @@ CLASS zcl_abapgit_gui_page_addonline IMPLEMENTATION.
 
       WHEN c_event-choose_branch.
 
-        mo_validation_log = validate_form( mo_form_data ).
-        IF mo_validation_log->has( c_id-url ) = abap_true.
-          mo_validation_log->set(
-            iv_key = c_id-branch_name
-            iv_val = 'Check URL issues' ).
-          rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render. " Display errors
-          RETURN.
-        ENDIF.
-        mo_form_data->set(
-          iv_key = c_id-branch_name
-          iv_val = zcl_abapgit_ui_factory=>get_popups( )->branch_list_popup( mo_form_data->get( c_id-url ) )-name ).
-
-        IF mo_form_data->get( c_id-branch_name ) IS INITIAL.
-          rs_handled-state = zcl_abapgit_gui=>c_event_state-no_more_act.
-        ELSE.
-          mo_form_data->set(
-            iv_key = c_id-branch_name
-            iv_val = replace( " strip technical
-              val = mo_form_data->get( c_id-branch_name )
-              sub = zif_abapgit_git_definitions=>c_git_branch-heads_prefix
-              with = '' ) ).
-          rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
-        ENDIF.
+        choose_branch( ). " Uniformly handle state below
+        rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
 
       WHEN c_event-choose_labels.
 
@@ -340,21 +406,41 @@ CLASS zcl_abapgit_gui_page_addonline IMPLEMENTATION.
 
         IF mo_validation_log->is_empty( ) = abap_true.
           mo_form_data->to_abap( CHANGING cs_container = ls_repo_params ).
-          li_new_repo = zcl_abapgit_services_repo=>new_online( ls_repo_params ).
-          rs_handled-page  = zcl_abapgit_gui_page_repo_view=>create( li_new_repo->get_key( ) ).
-          rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page_replacing.
+          TRY.
+              li_new_repo = zcl_abapgit_services_repo=>new_online( ls_repo_params ).
+              rs_handled-page  = zcl_abapgit_gui_page_repo_view=>create( li_new_repo->get_key( ) ).
+              rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page_replacing.
+            CATCH zcx_abapgit_package_missing INTO lx_missing.
+              " Let the user create the package, then return to this form
+              MESSAGE lx_missing TYPE 'S' DISPLAY LIKE 'E'.
+              rs_handled = open_create_package( ).
+          ENDTRY.
         ELSE.
           rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render. " Display errors
         ENDIF.
 
     ENDCASE.
 
+    IF mo_popup_picklist IS BOUND. " Uniform popup state handling
+      " This should happen only for a new popup because
+      " on the first re-render main component event handling is blocked
+      " and not called again until the popup destruction
+      IF mo_popup_picklist->is_in_page( ) = abap_true.
+        rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
+      ELSE.
+        rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page.
+        rs_handled-page  = zcl_abapgit_gui_page_hoc=>create(
+          ii_child_component = mo_popup_picklist
+          iv_show_as_modal   = abap_true ).
+      ENDIF.
+    ENDIF.
+
   ENDMETHOD.
 
 
   METHOD zif_abapgit_gui_renderable~render.
 
-    register_handlers( ).
+    handle_picklist_state( ).
 
     CREATE OBJECT ri_html TYPE zcl_abapgit_html.
 
@@ -363,5 +449,13 @@ CLASS zcl_abapgit_gui_page_addonline IMPLEMENTATION.
       io_values         = mo_form_data
       io_validation_log = mo_validation_log ) ).
     ri_html->add( '</div>' ).
+
+    IF mo_popup_picklist IS NOT BOUND OR mo_popup_picklist->is_in_page( ) = abap_false.
+      register_handlers( ).
+    ELSEIF mo_popup_picklist->is_in_page( ) = abap_true.
+      " Block usual page events if the popup is an in-page popup
+      ri_html->add( zcl_abapgit_gui_in_page_modal=>create( mo_popup_picklist ) ).
+    ENDIF.
+
   ENDMETHOD.
 ENDCLASS.

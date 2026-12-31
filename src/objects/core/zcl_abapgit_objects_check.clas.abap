@@ -52,6 +52,12 @@ CLASS zcl_abapgit_objects_check DEFINITION
       RETURNING
         VALUE(rt_overwrite) TYPE zif_abapgit_definitions=>ty_overwrite_tt.
 
+    CLASS-METHODS warning_overwrite_files
+      IMPORTING
+        !it_results     TYPE zif_abapgit_definitions=>ty_results_tt
+      RETURNING
+        VALUE(rt_files) TYPE zif_abapgit_definitions=>ty_files.
+
     CLASS-METHODS warning_package_adjust
       IMPORTING
         !ii_repo      TYPE REF TO zif_abapgit_repo
@@ -118,6 +124,12 @@ CLASS zcl_abapgit_objects_check DEFINITION
         !it_results TYPE zif_abapgit_definitions=>ty_results_tt
       RAISING
         zcx_abapgit_exception.
+
+    CLASS-METHODS is_customizing_included
+      IMPORTING
+        it_results       TYPE zif_abapgit_definitions=>ty_results_tt
+      RETURNING
+        VALUE(rv_result) TYPE abap_bool.
 
 ENDCLASS.
 
@@ -237,6 +249,8 @@ CLASS zcl_abapgit_objects_check IMPLEMENTATION.
 
     rs_checks-overwrite = warning_overwrite_find( lt_results ).
 
+    rs_checks-overwrite_files = warning_overwrite_files( lt_results ).
+
     rs_checks-warning_package = warning_package_find(
       ii_repo    = ii_repo
       it_results = lt_results ).
@@ -255,8 +269,17 @@ CLASS zcl_abapgit_objects_check IMPLEMENTATION.
       IF NOT rs_checks-transport-required IS INITIAL.
         rs_checks-transport-type = li_package->get_transport_type( ).
         rs_checks-transport-transport = determine_transport_request(
-                                            ii_repo           = ii_repo
-                                            iv_transport_type = rs_checks-transport-type ).
+          ii_repo           = ii_repo
+          iv_transport_type = rs_checks-transport-type ).
+      ENDIF.
+
+      IF is_customizing_included( lt_results ) = abap_true.
+        rs_checks-customizing-required     = abap_true.
+        rs_checks-customizing-type-request = zif_abapgit_cts_api=>c_transport_type-cust_request.
+        rs_checks-customizing-type-task    = zif_abapgit_cts_api=>c_transport_type-cust_task.
+        rs_checks-customizing-transport = determine_transport_request(
+          ii_repo           = ii_repo
+          iv_transport_type = rs_checks-customizing-type ).
       ENDIF.
     ENDIF.
 
@@ -275,6 +298,29 @@ CLASS zcl_abapgit_objects_check IMPLEMENTATION.
         iv_transport_type    = iv_transport_type
       CHANGING
         cv_transport_request = rv_transport_request ).
+
+  ENDMETHOD.
+
+
+  METHOD is_customizing_included.
+
+    DATA lt_objects TYPE STANDARD TABLE OF tadir-object WITH KEY table_line.
+
+    FIELD-SYMBOLS: <ls_result> LIKE LINE OF it_results,
+                   <lv_object> LIKE LINE OF lt_objects.
+
+    "Check if customizing logical objects are present in the result list and set customizing transport required
+
+    LOOP AT it_results ASSIGNING <ls_result> WHERE obj_type IS NOT INITIAL.
+      COLLECT <ls_result>-obj_type INTO lt_objects.
+    ENDLOOP.
+
+    LOOP AT lt_objects ASSIGNING <lv_object>.
+      IF zcl_abapgit_factory=>get_cts_api( )->is_object_type_customizing( <lv_object> ) = abap_true.
+        rv_result = abap_true.
+        EXIT.
+      ENDIF.
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -367,6 +413,27 @@ CLASS zcl_abapgit_objects_check IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD warning_overwrite_files.
+
+    DATA lv_status TYPE c LENGTH 2.
+
+    FIELD-SYMBOLS:
+      <ls_result> LIKE LINE OF it_results,
+      <ls_file>   LIKE LINE OF rt_files.
+
+    " collect changed files that are not assiciated with TADIR objects
+    LOOP AT it_results ASSIGNING <ls_result> WHERE obj_type IS INITIAL AND obj_name IS INITIAL ##PRIMKEY[SEC_KEY].
+      CONCATENATE <ls_result>-lstate <ls_result>-rstate INTO lv_status RESPECTING BLANKS.
+
+      IF lv_status IS NOT INITIAL.
+        APPEND INITIAL LINE TO rt_files ASSIGNING <ls_file>.
+        MOVE-CORRESPONDING <ls_result> TO <ls_file>.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
   METHOD warning_overwrite_find.
 
     DATA:
@@ -452,6 +519,19 @@ CLASS zcl_abapgit_objects_check IMPLEMENTATION.
     " If there are multiple changes in an object, keep highest priority action
     SORT lt_changes BY obj_type obj_name action DESCENDING.
     DELETE ADJACENT DUPLICATES FROM lt_changes COMPARING obj_type obj_name.
+
+    " add changed by user, ignore unknown user
+    LOOP AT lt_changes ASSIGNING <ls_changes>.
+
+      MOVE-CORRESPONDING <ls_changes> TO ls_item.
+
+      <ls_changes>-changed_by = zcl_abapgit_objects=>changed_by( ls_item ).
+
+      IF <ls_changes>-changed_by = zcl_abapgit_objects_super=>c_user_unknown.
+        CLEAR <ls_changes>-changed_by.
+      ENDIF.
+
+    ENDLOOP.
 
     rt_overwrite = lt_changes.
 
@@ -600,7 +680,11 @@ CLASS zcl_abapgit_objects_check IMPLEMENTATION.
           buffer_overflow = 3
           unknown_error   = 4
           OTHERS          = 5.
-      IF sy-subrc <> 0 OR lv_subrc <> 0.
+      IF sy-subrc <> 0.
+        zcx_abapgit_exception=>raise(
+          |DD_EXISTS_DATA failed for { <ls_result>-obj_name }, subrc = { sy-subrc }| ).
+      ENDIF.
+      IF lv_subrc <> 0.
         CONTINUE.
       ENDIF.
 

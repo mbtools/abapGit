@@ -64,6 +64,10 @@ CLASS zcl_abapgit_gui_in_page_modal IMPLEMENTATION.
     CREATE OBJECT ri_html TYPE zcl_abapgit_html.
     CREATE OBJECT lo_style.
 
+    IF mi_child IS INITIAL.
+      RETURN.
+    ENDIF.
+
     IF ms_attrs-width IS NOT INITIAL.
       lo_style->add( |width:{ ms_attrs-width }px;| ).
     ENDIF.
@@ -71,12 +75,17 @@ CLASS zcl_abapgit_gui_in_page_modal IMPLEMENTATION.
       lo_style->add( |height:{ ms_attrs-height }px;| ).
     ENDIF.
 
-    ri_html->add( |<div class="modal" style="{ lo_style->join_w_space_and_flush( ) }">| ).
+    ri_html->add( |<div id="modal" class="modal" style="{ lo_style->join_w_space_and_flush( ) }">| ).
     ri_html->add( |<div class="modal-guts">| ).
     ri_html->add( mi_child->render( ) ).
     ri_html->add( |</div>| ).
     ri_html->add( |</div>| ).
     ri_html->add( |<div class="modal-overlay"></div>| ).
+
+    " Keep Tab inside the popup
+    zcl_abapgit_ui_factory=>get_gui_services( )->get_html_parts( )->add_part(
+      iv_collection = zcl_abapgit_gui_component=>c_html_parts-scripts
+      ii_part       = zcl_abapgit_html=>create( )->set_title( 'in_page_modal' )->add( 'trapFocus();' ) ).
 
   ENDMETHOD.
 ENDCLASS.

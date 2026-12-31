@@ -56,6 +56,16 @@ CLASS zcl_abapgit_git_porcelain DEFINITION
         !iv_from TYPE zif_abapgit_git_definitions=>ty_sha1
       RAISING
         zcx_abapgit_exception .
+    CLASS-METHODS create_initial_commit
+      IMPORTING
+        !iv_url          TYPE string
+        !iv_branch_name  TYPE string
+        !is_comment      TYPE zif_abapgit_git_definitions=>ty_comment
+        !it_files        TYPE zif_abapgit_git_definitions=>ty_files_tt
+      RETURNING
+        VALUE(rv_commit) TYPE zif_abapgit_git_definitions=>ty_sha1
+      RAISING
+        zcx_abapgit_exception .
     CLASS-METHODS create_tag
       IMPORTING
         !iv_url TYPE string
@@ -72,14 +82,6 @@ CLASS zcl_abapgit_git_porcelain DEFINITION
       IMPORTING
         !iv_url TYPE string
         !is_tag TYPE zif_abapgit_git_definitions=>ty_git_tag
-      RAISING
-        zcx_abapgit_exception .
-    CLASS-METHODS full_tree
-      IMPORTING
-        !it_objects        TYPE zif_abapgit_definitions=>ty_objects_tt
-        !iv_parent         TYPE zif_abapgit_git_definitions=>ty_sha1
-      RETURNING
-        VALUE(rt_expanded) TYPE zif_abapgit_git_definitions=>ty_expanded_tt
       RAISING
         zcx_abapgit_exception .
   PROTECTED SECTION.
@@ -117,30 +119,16 @@ CLASS zcl_abapgit_git_porcelain DEFINITION
         !it_expanded      TYPE zif_abapgit_git_definitions=>ty_expanded_tt
       RETURNING
         VALUE(rt_folders) TYPE ty_folders_tt .
-    CLASS-METHODS pull
+    CLASS-METHODS build_push_objects
       IMPORTING
-        !iv_commit      TYPE zif_abapgit_git_definitions=>ty_sha1
-        !it_objects     TYPE zif_abapgit_definitions=>ty_objects_tt
-      RETURNING
-        VALUE(rt_files) TYPE zif_abapgit_git_definitions=>ty_files_tt
-      RAISING
-        zcx_abapgit_exception.
-    CLASS-METHODS walk
-      IMPORTING
-        !it_objects TYPE zif_abapgit_definitions=>ty_objects_tt
-        !iv_sha1    TYPE zif_abapgit_git_definitions=>ty_sha1
-        !iv_path    TYPE string
-      CHANGING
-        !ct_files   TYPE zif_abapgit_git_definitions=>ty_files_tt
-      RAISING
-        zcx_abapgit_exception .
-    CLASS-METHODS walk_tree
-      IMPORTING
-        !it_objects        TYPE zif_abapgit_definitions=>ty_objects_tt
-        !iv_tree           TYPE zif_abapgit_git_definitions=>ty_sha1
-        !iv_base           TYPE string
-      RETURNING
-        VALUE(rt_expanded) TYPE zif_abapgit_git_definitions=>ty_expanded_tt
+        !is_comment     TYPE zif_abapgit_git_definitions=>ty_comment
+        !it_trees       TYPE ty_trees_tt
+        !it_blobs       TYPE zif_abapgit_git_definitions=>ty_files_tt
+        !iv_parent      TYPE zif_abapgit_git_definitions=>ty_sha1
+        !iv_parent2     TYPE zif_abapgit_git_definitions=>ty_sha1 OPTIONAL
+      EXPORTING
+        !ev_new_commit  TYPE zif_abapgit_git_definitions=>ty_sha1
+        !et_new_objects TYPE zif_abapgit_definitions=>ty_objects_tt
       RAISING
         zcx_abapgit_exception .
     CLASS-METHODS receive_pack_push
@@ -155,7 +143,6 @@ CLASS zcl_abapgit_git_porcelain DEFINITION
       EXPORTING
         !ev_new_commit  TYPE zif_abapgit_git_definitions=>ty_sha1
         !et_new_objects TYPE zif_abapgit_definitions=>ty_objects_tt
-        !ev_new_tree    TYPE zif_abapgit_git_definitions=>ty_sha1
       RAISING
         zcx_abapgit_exception .
     CLASS-METHODS create_annotated_tag
@@ -192,6 +179,97 @@ ENDCLASS.
 
 
 CLASS zcl_abapgit_git_porcelain IMPLEMENTATION.
+
+
+  METHOD build_push_objects.
+
+    DATA: lv_time   TYPE zcl_abapgit_git_time=>ty_unixtime,
+          lv_commit TYPE xstring,
+          ls_object LIKE LINE OF et_new_objects,
+          ls_commit TYPE zcl_abapgit_git_pack=>ty_commit,
+          lv_uindex TYPE sy-index.
+
+    FIELD-SYMBOLS: <ls_tree> LIKE LINE OF it_trees,
+                   <ls_blob> LIKE LINE OF it_blobs.
+
+
+* the caller can supply a timestamp, eg when replaying historic changes,
+* it is used for both the committer and the author
+    lv_time = is_comment-time.
+    IF lv_time IS INITIAL.
+      lv_time = zcl_abapgit_git_time=>get_unix( ).
+    ENDIF.
+
+    READ TABLE it_trees ASSIGNING <ls_tree> WITH KEY path = '/'.
+    ASSERT sy-subrc = 0.
+
+* new commit
+    ls_commit-committer = |{ is_comment-committer-name
+      } <{ is_comment-committer-email }> { lv_time }|.
+    IF is_comment-author-name IS NOT INITIAL.
+      ls_commit-author = |{ is_comment-author-name
+        } <{ is_comment-author-email }> { lv_time }|.
+    ELSE.
+      ls_commit-author = ls_commit-committer.
+    ENDIF.
+
+    ls_commit-tree      = <ls_tree>-sha1.
+    ls_commit-parent    = iv_parent.
+    ls_commit-parent2   = iv_parent2.
+    ls_commit-body      = is_comment-comment.
+    lv_commit = zcl_abapgit_git_pack=>encode_commit( ls_commit ).
+
+    ls_object-sha1 = zcl_abapgit_hash=>sha1_commit( lv_commit ).
+    ls_object-type = zif_abapgit_git_definitions=>c_type-commit.
+    ls_object-data = lv_commit.
+    APPEND ls_object TO et_new_objects.
+
+    LOOP AT it_trees ASSIGNING <ls_tree>.
+      CLEAR ls_object.
+      ls_object-sha1 = <ls_tree>-sha1.
+
+      READ TABLE et_new_objects
+        WITH KEY type COMPONENTS
+          type = zif_abapgit_git_definitions=>c_type-tree
+          sha1 = ls_object-sha1
+        TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0.
+* two identical trees added at the same time, only add one to the pack
+        CONTINUE.
+      ENDIF.
+
+      ls_object-type = zif_abapgit_git_definitions=>c_type-tree.
+      ls_object-data = <ls_tree>-data.
+      lv_uindex = lv_uindex + 1.
+      ls_object-index = lv_uindex.
+      APPEND ls_object TO et_new_objects.
+    ENDLOOP.
+
+    LOOP AT it_blobs ASSIGNING <ls_blob>.
+      CLEAR ls_object.
+      ls_object-sha1 = zcl_abapgit_hash=>sha1_blob( <ls_blob>-data ).
+
+      READ TABLE et_new_objects
+        WITH KEY type COMPONENTS
+          type = zif_abapgit_git_definitions=>c_type-blob
+          sha1 = ls_object-sha1
+        TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0.
+* two identical files added at the same time, only add one blob to the pack
+        CONTINUE.
+      ENDIF.
+
+      ls_object-type = zif_abapgit_git_definitions=>c_type-blob.
+* note <ls_blob>-data can be empty, #1857 allow empty files - some more checks needed?
+      ls_object-data = <ls_blob>-data.
+      lv_uindex = lv_uindex + 1.
+      ls_object-index = lv_uindex.
+      APPEND ls_object TO et_new_objects.
+    ENDLOOP.
+
+    ev_new_commit = zcl_abapgit_hash=>sha1_commit( lv_commit ).
+
+  ENDMETHOD.
 
 
   METHOD build_trees.
@@ -309,6 +387,38 @@ CLASS zcl_abapgit_git_porcelain IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD create_initial_commit.
+
+    DATA lt_expanded TYPE zif_abapgit_git_definitions=>ty_expanded_tt.
+    DATA lt_trees    TYPE ty_trees_tt.
+
+    FIELD-SYMBOLS <ls_file> LIKE LINE OF it_files.
+    FIELD-SYMBOLS <ls_exp>  LIKE LINE OF lt_expanded.
+
+    LOOP AT it_files ASSIGNING <ls_file>.
+      APPEND INITIAL LINE TO lt_expanded ASSIGNING <ls_exp>.
+      <ls_exp>-path  = <ls_file>-path.
+      <ls_exp>-name  = <ls_file>-filename.
+      <ls_exp>-sha1  = zcl_abapgit_hash=>sha1_blob( <ls_file>-data ).
+      <ls_exp>-chmod = zif_abapgit_git_definitions=>c_chmod-file.
+    ENDLOOP.
+
+    lt_trees = build_trees( lt_expanded ).
+
+    receive_pack_push(
+      EXPORTING
+        is_comment     = is_comment
+        it_trees       = lt_trees
+        it_blobs       = it_files
+        iv_parent      = ''
+        iv_url         = iv_url
+        iv_branch_name = iv_branch_name
+      IMPORTING
+        ev_new_commit  = rv_commit ).
+
+  ENDMETHOD.
+
+
   METHOD create_lightweight_tag.
 
     zcl_abapgit_git_transport=>receive_pack(
@@ -377,6 +487,9 @@ CLASS zcl_abapgit_git_porcelain IMPLEMENTATION.
 
 
   METHOD delete_branch.
+
+    ASSERT is_branch-sha1 IS NOT INITIAL.
+    ASSERT is_branch-name IS NOT INITIAL.
 
     zcl_abapgit_git_transport=>receive_pack(
       iv_url         = iv_url
@@ -470,51 +583,6 @@ CLASS zcl_abapgit_git_porcelain IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD full_tree.
-
-    DATA: ls_object LIKE LINE OF it_objects,
-          ls_commit TYPE zcl_abapgit_git_pack=>ty_commit.
-
-    READ TABLE it_objects INTO ls_object
-      WITH KEY type COMPONENTS
-        type = zif_abapgit_git_definitions=>c_type-commit
-        sha1 = iv_parent.
-    IF sy-subrc <> 0.
-      zcx_abapgit_exception=>raise( 'commit not found' ).
-    ENDIF.
-    ls_commit = zcl_abapgit_git_pack=>decode_commit( ls_object-data ).
-
-    rt_expanded = walk_tree( it_objects = it_objects
-                             iv_tree    = ls_commit-tree
-                             iv_base    = '/' ).
-
-  ENDMETHOD.
-
-
-  METHOD pull.
-
-    DATA: ls_object TYPE zif_abapgit_definitions=>ty_object,
-          ls_commit TYPE zcl_abapgit_git_pack=>ty_commit.
-
-    READ TABLE it_objects INTO ls_object
-      WITH KEY type COMPONENTS
-        type = zif_abapgit_git_definitions=>c_type-commit
-        sha1 = iv_commit.
-
-    IF sy-subrc <> 0.
-      zcx_abapgit_exception=>raise( 'Commit/Branch not found.' ).
-    ENDIF.
-
-    ls_commit = zcl_abapgit_git_pack=>decode_commit( ls_object-data ).
-
-    walk( EXPORTING it_objects = it_objects
-                    iv_sha1    = ls_commit-tree
-                    iv_path    = '/'
-          CHANGING  ct_files   = rt_files ).
-
-  ENDMETHOD.
-
-
   METHOD pull_by_branch.
 
     zcl_abapgit_git_transport=>upload_pack_by_branch(
@@ -526,8 +594,9 @@ CLASS zcl_abapgit_git_porcelain IMPLEMENTATION.
         et_objects      = rs_result-objects
         ev_branch       = rs_result-commit ).
 
-    rs_result-files = pull( iv_commit  = rs_result-commit
-                            it_objects = rs_result-objects ).
+    rs_result-files = zcl_abapgit_git_objects=>build_files(
+      iv_commit  = rs_result-commit
+      it_objects = rs_result-objects ).
 
   ENDMETHOD.
 
@@ -543,8 +612,9 @@ CLASS zcl_abapgit_git_porcelain IMPLEMENTATION.
         et_objects      = rs_result-objects
         ev_commit       = rs_result-commit ).
 
-    rs_result-files = pull( iv_commit  = rs_result-commit
-                            it_objects = rs_result-objects ).
+    rs_result-files = zcl_abapgit_git_objects=>build_files(
+      iv_commit  = rs_result-commit
+      it_objects = rs_result-objects ).
 
   ENDMETHOD.
 
@@ -554,7 +624,6 @@ CLASS zcl_abapgit_git_porcelain IMPLEMENTATION.
     DATA: lt_expanded TYPE zif_abapgit_git_definitions=>ty_expanded_tt,
           lt_blobs    TYPE zif_abapgit_git_definitions=>ty_files_tt,
           lv_sha1     TYPE zif_abapgit_git_definitions=>ty_sha1,
-          lv_new_tree TYPE zif_abapgit_git_definitions=>ty_sha1,
           lt_trees    TYPE ty_trees_tt,
           lt_stage    TYPE zif_abapgit_definitions=>ty_stage_tt.
 
@@ -562,8 +631,9 @@ CLASS zcl_abapgit_git_porcelain IMPLEMENTATION.
                    <ls_updated> LIKE LINE OF rs_result-updated_files,
                    <ls_exp>     LIKE LINE OF lt_expanded.
 
-    lt_expanded = full_tree( it_objects = it_old_objects
-                             iv_parent  = iv_parent ).
+    lt_expanded = zcl_abapgit_git_objects=>full_tree(
+      it_objects = it_old_objects
+      iv_parent  = iv_parent ).
 
     lt_stage = io_stage->get_all( ).
     LOOP AT lt_stage ASSIGNING <ls_stage>.
@@ -623,16 +693,14 @@ CLASS zcl_abapgit_git_porcelain IMPLEMENTATION.
         it_blobs       = lt_blobs
       IMPORTING
         ev_new_commit  = rs_result-branch
-        et_new_objects = rs_result-new_objects
-        ev_new_tree    = lv_new_tree ).
+        et_new_objects = rs_result-new_objects ).
 
     IF rs_result IS SUPPLIED.
       APPEND LINES OF it_old_objects TO rs_result-new_objects.
 
-      walk( EXPORTING it_objects = rs_result-new_objects
-                      iv_sha1    = lv_new_tree
-                      iv_path    = '/'
-            CHANGING  ct_files   = rs_result-new_files ).
+      rs_result-new_files = zcl_abapgit_git_objects=>build_files(
+        iv_commit  = rs_result-branch
+        it_objects = rs_result-new_objects ).
     ENDIF.
 
   ENDMETHOD.
@@ -640,194 +708,34 @@ CLASS zcl_abapgit_git_porcelain IMPLEMENTATION.
 
   METHOD receive_pack_push.
 
-    DATA: lv_time   TYPE zcl_abapgit_git_time=>ty_unixtime,
-          lv_commit TYPE xstring,
-          lv_pack   TYPE xstring,
-          ls_object LIKE LINE OF et_new_objects,
-          ls_commit TYPE zcl_abapgit_git_pack=>ty_commit,
-          lv_uindex TYPE sy-index.
+    DATA lv_pack TYPE xstring.
+    DATA lv_old  TYPE zif_abapgit_git_definitions=>ty_sha1.
 
-    FIELD-SYMBOLS: <ls_tree> LIKE LINE OF it_trees,
-                   <ls_blob> LIKE LINE OF it_blobs.
-
-
-    lv_time = zcl_abapgit_git_time=>get_unix( ).
-
-    READ TABLE it_trees ASSIGNING <ls_tree> WITH KEY path = '/'.
-    ASSERT sy-subrc = 0.
-
-* new commit
-    ls_commit-committer = |{ is_comment-committer-name
-      } <{ is_comment-committer-email }> { lv_time }|.
-    IF is_comment-author-name IS NOT INITIAL.
-      ls_commit-author = |{ is_comment-author-name
-        } <{ is_comment-author-email }> { lv_time }|.
-    ELSE.
-      ls_commit-author = ls_commit-committer.
-    ENDIF.
-
-    ls_commit-tree      = <ls_tree>-sha1.
-    ls_commit-parent    = iv_parent.
-    ls_commit-parent2   = iv_parent2.
-    ls_commit-body      = is_comment-comment.
-    lv_commit = zcl_abapgit_git_pack=>encode_commit( ls_commit ).
-
-    ls_object-sha1 = zcl_abapgit_hash=>sha1_commit( lv_commit ).
-    ls_object-type = zif_abapgit_git_definitions=>c_type-commit.
-    ls_object-data = lv_commit.
-    APPEND ls_object TO et_new_objects.
-
-    LOOP AT it_trees ASSIGNING <ls_tree>.
-      CLEAR ls_object.
-      ls_object-sha1 = <ls_tree>-sha1.
-
-      READ TABLE et_new_objects
-        WITH KEY type COMPONENTS
-          type = zif_abapgit_git_definitions=>c_type-tree
-          sha1 = ls_object-sha1
-        TRANSPORTING NO FIELDS.
-      IF sy-subrc = 0.
-* two identical trees added at the same time, only add one to the pack
-        CONTINUE.
-      ENDIF.
-
-      ls_object-type = zif_abapgit_git_definitions=>c_type-tree.
-      ls_object-data = <ls_tree>-data.
-      lv_uindex = lv_uindex + 1.
-      ls_object-index = lv_uindex.
-      APPEND ls_object TO et_new_objects.
-    ENDLOOP.
-
-    LOOP AT it_blobs ASSIGNING <ls_blob>.
-      CLEAR ls_object.
-      ls_object-sha1 = zcl_abapgit_hash=>sha1_blob( <ls_blob>-data ).
-
-      READ TABLE et_new_objects
-        WITH KEY type COMPONENTS
-          type = zif_abapgit_git_definitions=>c_type-blob
-          sha1 = ls_object-sha1
-        TRANSPORTING NO FIELDS.
-      IF sy-subrc = 0.
-* two identical files added at the same time, only add one blob to the pack
-        CONTINUE.
-      ENDIF.
-
-      ls_object-type = zif_abapgit_git_definitions=>c_type-blob.
-* note <ls_blob>-data can be empty, #1857 allow empty files - some more checks needed?
-      ls_object-data = <ls_blob>-data.
-      lv_uindex = lv_uindex + 1.
-      ls_object-index = lv_uindex.
-      APPEND ls_object TO et_new_objects.
-    ENDLOOP.
+    build_push_objects(
+      EXPORTING
+        is_comment     = is_comment
+        it_trees       = it_trees
+        it_blobs       = it_blobs
+        iv_parent      = iv_parent
+        iv_parent2     = iv_parent2
+      IMPORTING
+        ev_new_commit  = ev_new_commit
+        et_new_objects = et_new_objects ).
 
     lv_pack = zcl_abapgit_git_pack=>encode( et_new_objects ).
 
-    ev_new_commit = zcl_abapgit_hash=>sha1_commit( lv_commit ).
+* a commit without parent creates the branch, the old value is then all zeros
+    lv_old = iv_parent.
+    IF lv_old IS INITIAL.
+      lv_old = c_zero.
+    ENDIF.
 
     zcl_abapgit_git_transport=>receive_pack(
       iv_url         = iv_url
-      iv_old         = iv_parent
+      iv_old         = lv_old
       iv_new         = ev_new_commit
       iv_branch_name = iv_branch_name
       iv_pack        = lv_pack ).
-
-    ev_new_tree = ls_commit-tree.
-
-  ENDMETHOD.
-
-
-  METHOD walk.
-
-    DATA: lv_path  TYPE string,
-          ls_file  LIKE LINE OF ct_files,
-          lt_nodes TYPE zcl_abapgit_git_pack=>ty_nodes_tt.
-
-    FIELD-SYMBOLS: <ls_tree> LIKE LINE OF it_objects,
-                   <ls_blob> LIKE LINE OF it_objects,
-                   <ls_node> LIKE LINE OF lt_nodes.
-
-
-    READ TABLE it_objects ASSIGNING <ls_tree>
-      WITH KEY type COMPONENTS
-        type = zif_abapgit_git_definitions=>c_type-tree
-        sha1 = iv_sha1.
-    IF sy-subrc <> 0.
-      zcx_abapgit_exception=>raise( 'Walk, tree not found' ).
-    ENDIF.
-
-    lt_nodes = zcl_abapgit_git_pack=>decode_tree( <ls_tree>-data ).
-
-    LOOP AT lt_nodes ASSIGNING <ls_node>.
-      IF <ls_node>-chmod = zif_abapgit_git_definitions=>c_chmod-file.
-        READ TABLE it_objects ASSIGNING <ls_blob>
-          WITH KEY type COMPONENTS
-            type = zif_abapgit_git_definitions=>c_type-blob
-            sha1 = <ls_node>-sha1.
-        IF sy-subrc <> 0.
-          zcx_abapgit_exception=>raise( 'Walk, blob not found' ).
-        ENDIF.
-
-        CLEAR ls_file.
-        ls_file-path     = iv_path.
-        ls_file-filename = <ls_node>-name.
-        ls_file-data     = <ls_blob>-data.
-        ls_file-sha1     = <ls_blob>-sha1.
-        APPEND ls_file TO ct_files.
-      ENDIF.
-    ENDLOOP.
-
-    LOOP AT lt_nodes ASSIGNING <ls_node> WHERE chmod = zif_abapgit_git_definitions=>c_chmod-dir.
-      CONCATENATE iv_path <ls_node>-name '/' INTO lv_path.
-
-      walk( EXPORTING it_objects = it_objects
-                      iv_sha1    = <ls_node>-sha1
-                      iv_path    = lv_path
-            CHANGING  ct_files   = ct_files ).
-    ENDLOOP.
-
-  ENDMETHOD.
-
-
-  METHOD walk_tree.
-
-    DATA: ls_object   LIKE LINE OF it_objects,
-          lt_expanded LIKE rt_expanded,
-          lt_nodes    TYPE zcl_abapgit_git_pack=>ty_nodes_tt.
-
-    FIELD-SYMBOLS: <ls_exp>  LIKE LINE OF rt_expanded,
-                   <ls_node> LIKE LINE OF lt_nodes.
-
-
-    READ TABLE it_objects INTO ls_object
-      WITH KEY type COMPONENTS
-        type = zif_abapgit_git_definitions=>c_type-tree
-        sha1 = iv_tree.
-    IF sy-subrc <> 0.
-      zcx_abapgit_exception=>raise( 'tree not found' ).
-    ENDIF.
-    lt_nodes = zcl_abapgit_git_pack=>decode_tree( ls_object-data ).
-
-    LOOP AT lt_nodes ASSIGNING <ls_node>.
-      CASE <ls_node>-chmod.
-        WHEN zif_abapgit_git_definitions=>c_chmod-file
-            OR zif_abapgit_git_definitions=>c_chmod-executable
-            OR zif_abapgit_git_definitions=>c_chmod-symbolic_link
-            OR zif_abapgit_git_definitions=>c_chmod-submodule.
-          APPEND INITIAL LINE TO rt_expanded ASSIGNING <ls_exp>.
-          <ls_exp>-path  = iv_base.
-          <ls_exp>-name  = <ls_node>-name.
-          <ls_exp>-sha1  = <ls_node>-sha1.
-          <ls_exp>-chmod = <ls_node>-chmod.
-        WHEN zif_abapgit_git_definitions=>c_chmod-dir.
-          lt_expanded = walk_tree(
-            it_objects = it_objects
-            iv_tree    = <ls_node>-sha1
-            iv_base    = iv_base && <ls_node>-name && '/' ).
-          APPEND LINES OF lt_expanded TO rt_expanded.
-        WHEN OTHERS.
-          zcx_abapgit_exception=>raise( |walk_tree: unknown chmod { <ls_node>-chmod }| ).
-      ENDCASE.
-    ENDLOOP.
 
   ENDMETHOD.
 ENDCLASS.

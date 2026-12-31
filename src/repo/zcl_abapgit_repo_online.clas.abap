@@ -78,6 +78,7 @@ CLASS zcl_abapgit_repo_online IMPLEMENTATION.
   METHOD fetch_remote.
 
     DATA: li_progress TYPE REF TO zif_abapgit_progress,
+          lv_commit   TYPE zif_abapgit_git_definitions=>ty_sha1,
           ls_pull     TYPE zcl_abapgit_git_porcelain=>ty_pull_result.
 
     IF mv_request_remote_refresh = abap_false.
@@ -89,12 +90,31 @@ CLASS zcl_abapgit_repo_online IMPLEMENTATION.
     li_progress->show( iv_current = 1
                        iv_text    = 'Fetch remote files' ).
 
-    IF get_selected_commit( ) IS INITIAL.
-      ls_pull = zcl_abapgit_git_porcelain=>pull_by_branch( iv_url         = get_url( )
-                                                           iv_branch_name = get_selected_branch( ) ).
+    lv_commit = get_selected_commit( ).
+    IF lv_commit IS INITIAL AND mv_current_commit IS INITIAL.
+      " First fetch: pull_by_branch resolves the branch and reuses the HTTP client for upload-pack,
+      " avoiding a duplicate GET /info/refs round-trip
+      ls_pull = zcl_abapgit_git_porcelain=>pull_by_branch(
+        iv_url         = get_url( )
+        iv_branch_name = get_selected_branch( ) ).
     ELSE.
-      ls_pull = zcl_abapgit_git_porcelain=>pull_by_commit( iv_url         = get_url( )
-                                                           iv_commit_hash = get_selected_commit( ) ).
+      IF lv_commit IS INITIAL.
+        lv_commit = zcl_abapgit_git_factory=>get_git_transport(
+          )->branches( get_url( )
+          )->find_by_name( get_selected_branch( ) )-sha1.
+      ENDIF.
+
+      IF lv_commit = mv_current_commit.
+        " same commit as already fetched, rebuild files from the objects in memory
+        set_files_remote( zcl_abapgit_git_objects=>build_files(
+          iv_commit  = mv_current_commit
+          it_objects = mt_objects ) ).
+        RETURN.
+      ENDIF.
+
+      ls_pull = zcl_abapgit_git_porcelain=>pull_by_commit(
+        iv_url         = get_url( )
+        iv_commit_hash = lv_commit ).
     ENDIF.
 
     set_files_remote( ls_pull-files ).
@@ -205,7 +225,10 @@ CLASS zcl_abapgit_repo_online IMPLEMENTATION.
 
     DATA: lv_sha1 TYPE zif_abapgit_git_definitions=>ty_sha1.
 
-    ASSERT iv_name CP zif_abapgit_git_definitions=>c_git_branch-heads.
+    IF iv_name NP zif_abapgit_git_definitions=>c_git_branch-heads.
+      zcx_abapgit_exception=>raise( |Branch name must start with {
+        zif_abapgit_git_definitions=>c_git_branch-heads_prefix }: { iv_name }| ).
+    ENDIF.
 
     IF iv_from IS INITIAL.
       lv_sha1 = get_current_remote( ).

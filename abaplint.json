@@ -17,7 +17,10 @@
     }
   ],
   "syntax": {
-    "version": "v702",
+    "version": {
+      "release": "v702",
+      "language": "Normal"
+    },
     "errorNamespace": "^(Z|Y|LT?CL_|TY_|LIF_|C_|.*ABAPGIT)",
     "globalConstants": [
       "abap_func_exporting",
@@ -65,6 +68,31 @@
     ]
   },
   "rules": {
+    "abapdoc_html_tag": true,
+    "abapdoc_leading_at": true,
+    "abapdoc_parameter_names": true,
+    "changing_sorted_line": true,
+    "delete_index_in_loop": false,
+    "else_after_all_returns": false,
+    "final_newline": true,
+    "generic_regex": {
+      "regexes": [
+        "\\bcl_abap_unit_assert\\s*=>\\s*assert_(?:true|false)\\b"
+      ]
+    },
+    "inline_packed_computation": true,
+    "prefer_abap_bool": true,
+    "prefer_abap_bool_values": true,
+    "prefer_inline_cast": true,
+    "prefer_insert_into_table": false,
+    "prefer_string_template": false,
+    "preferred_parameter_ignored": true,
+    "range_row_values": true,
+    "sort_empty_key": true,
+    "subrc_after_assign": false,
+    "unnecessary_loop_guard": true,
+    "use_message_class": false,
+    "wrong_abapdoc_position": true,
     "7bit_ascii": {
       "exclude": [
         "zcl_abapgit_git_commit.clas.testclasses.abap",
@@ -74,8 +102,23 @@
     },
     "abapdoc": false,
     "align_type_expressions": true,
+    "cds_check_syntax": true,
+    "no_dynamic_stuff": false,
+    "no_mandt_in_database_operations": false,
+    "xml_bom": true,
+    "cds_association_name": true,
+    "cds_field_order": true,
+    "cds_naming": true,
     "align_pseudo_comments": false,
     "invalid_table_index": true,
+    "selection_screen_texts_missing": false,
+    "aff_and_xml": true,
+    "catch_and_raise": true,
+    "clear_exporting_parameters": true,
+    "no_exclamation_escape": false,
+    "no_macros": true,
+    "redundant_conversion": true,
+    "sy_read_restriction": true,
     "tables_declared_locally": true,
     "fm_global_parameters_obsolete": true,
     "parser_bad_exceptions": true,
@@ -204,6 +247,7 @@
       "if": false,
       "loop": true,
       "select": true,
+      "catch": false,
       "try": true,
       "when": false,
       "while": true
@@ -225,14 +269,7 @@
     "forbidden_void_type": {
       "check": [
         "^boole_d$",
-        "^char10$",
-        "^char12$",
-        "^char2$",
-        "^char20$",
-        "^char30$",
-        "^char4$",
-        "^char50$",
-        "^char70$",
+        "^char\\d+$",
         "^cl_abap_syst",
         "^cl_aff_",
         "^cl_aucv_test_runner_abstract$",
@@ -247,8 +284,8 @@
         "^cl_wer_const$",
         "^cl_xco_",
         "^cx_aff_",
-        "^cx_wb_object_operation_error$",
         "^cx_sy_itab_line_not_found$",
+        "^cx_wb_object_operation_error$",
         "^cx_xco_",
         "^flag$",
         "^i18_a_langiso2$",
@@ -263,20 +300,19 @@
         "^if_wb_object_operator$",
         "^if_xco_",
         "^int4$",
-        "^numc2$",
+        "^numc\\d+$",
         "^pgmid$",
         "^sabp_t_tadir_keys$",
         "^sap_bool$",
         "^srcsystem$",
         "^stringtab$",
-        "^sychar01$",
-        "^sychar10$",
-        "^sychar70$",
+        "^sychar\\d+$",
         "^sydatum$",
         "^sylangu$",
         "^syst_langu$",
         "^syst_title$",
         "^syuzeit$",
+        "^valpos$",
         "^xubname$"
       ]
     },
@@ -354,10 +390,11 @@
     "method_length": {
       "exclude": [
         "/diff3/",
-        "zcl_abapgit_convert.clas.locals_imp.abap"
+        "zcl_abapgit_convert_language.clas.locals_imp.abap"
       ],
       "checkForms": true,
       "errorWhenEmpty": false,
+      "checkFunctionModules": true,
       "ignoreTestClasses": false,
       "statements": 110
     },
@@ -394,12 +431,21 @@
         "/json/",
         "zcl_abapgit_repo.clas.abap",
         "zcl_abapgit_repo_online.clas.abap"
-      ]
+      ],
+      "ignorePrivate": false
     },
     "no_chained_assignment": true,
     "no_external_form_calls": false,
     "no_inline_in_optional_branches": true,
-    "no_public_attributes": false,
+    "no_public_attributes": {
+      "exclude": [
+        "/test/.*",
+        "zcl_abapgit_object_doma.clas.*",
+        "zcl_abapgit_string_map.clas.abap"
+      ],
+      "allowReadOnly": true,
+      "ignoreTestClasses": true
+    },
     "no_yoda_conditions": false,
     "nrob_consistency": true,
     "object_naming": {
@@ -422,7 +468,46 @@
       "ttyp": "^Z",
       "xslt": "^Z"
     },
-    "obsolete_statement": true,
+    "obsolete_statement": {
+      "exclude": [
+        "/json/"
+      ],
+      "severity": "Error",
+      "refresh": true,
+      "compute": true,
+      "add": true,
+      "subtract": true,
+      "multiply": true,
+      "divide": true,
+      "move": true,
+      "requested": true,
+      "occurs": true,
+      "setExtended": true,
+      "withHeaderLine": true,
+      "fieldSymbolStructure": true,
+      "typePools": true,
+      "load": true,
+      "parameter": true,
+      "ranges": true,
+      "communication": true,
+      "pack": true,
+      "selectWithoutInto": true,
+      "freeMemory": true,
+      "exitFromSQL": true,
+      "sortByFS": true,
+      "callTransformation": true,
+      "regex": true,
+      "occurences": true,
+      "clientSpecified": true,
+      "formDefinition": true,
+      "formImplementation": true,
+      "commonPart": true,
+      "fieldGroups": true,
+      "replaceInto": true,
+      "loopExtract": true,
+      "sortExtract": true,
+      "translate": true
+    },
     "omit_parameter_name": {
       "exclude": [
         "/json/"
@@ -457,7 +542,11 @@
         "NE"
       ]
     },
-    "prefix_is_current_class": true,
+    "prefix_is_current_class": {
+      "exclude": [
+        "/json/"
+      ]
+    },
     "reduce_string_templates": true,
     "release_idoc": true,
     "remove_descriptions": {
@@ -514,6 +603,14 @@
       "pattern": "^TY_.+$"
     },
     "uncaught_exception": true,
+    "unhandled_classic_exception": {
+      "exclude": [
+        "/json/"
+      ],
+      "missingErrorMessage": false,
+      "missingExceptions": false,
+      "missingOthers": true
+    },
     "unknown_types": true,
     "unnecessary_chaining": false,
     "unnecessary_pragma": {
@@ -533,13 +630,25 @@
     "use_bool_expression": true,
     "use_class_based_exceptions": {
       "exclude": [
-        "zcl_abapgit_convert.clas.abap"
+        "zcl_abapgit_convert_language.clas.abap"
       ]
     },
     "use_line_exists": true,
     "use_new": true,
     "when_others_last": true,
     "whitespace_end": true,
+    "alias_never_reassigned": true,
+    "boolean_flag_via_if": true,
+    "bound_check_after_create": true,
+    "clear_after_declaration": false,
+    "constant_condition": true,
+    "copy_chain": false,
+    "copy_of_initial_variable": true,
+    "is_assigned_in_loop": false,
+    "redundant_cast": true,
+    "single_use_expression_temp": false,
+    "try_cast_empty_catch": true,
+    "unnecessary_copy": true,
     "xml_consistency": true
   }
 }
