@@ -65,11 +65,28 @@ CLASS zcl_abapgit_objects_super DEFINITION
         !iv_longtext_name TYPE string DEFAULT 'LONGTEXTS'
       RAISING
         zcx_abapgit_exception .
+    METHODS serialize_longtexts_aff
+      IMPORTING
+        !iv_longtext_id TYPE dokil-id OPTIONAL
+        !it_dokil       TYPE zif_abapgit_definitions=>ty_dokil_tt OPTIONAL
+      RAISING
+        zcx_abapgit_exception .
+    METHODS serialize_longtexts_multiple
+      IMPORTING
+        !ii_xml          TYPE REF TO zif_abapgit_xml_output
+        !it_longtext_ids TYPE zif_abapgit_longtexts=>ty_longtext_ids
+      RAISING
+        zcx_abapgit_exception .
     METHODS deserialize_longtexts
       IMPORTING
         !ii_xml           TYPE REF TO zif_abapgit_xml_input
         !iv_longtext_id   TYPE dokil-id OPTIONAL
         !iv_longtext_name TYPE string DEFAULT 'LONGTEXTS'
+      RAISING
+        zcx_abapgit_exception .
+    METHODS deserialize_longtexts_aff
+      IMPORTING
+        !iv_longtext_id TYPE dokil-id OPTIONAL
       RAISING
         zcx_abapgit_exception .
     METHODS delete_longtexts
@@ -90,6 +107,8 @@ CLASS zcl_abapgit_objects_super DEFINITION
       RAISING
         zcx_abapgit_exception .
     METHODS get_abap_language_version
+      IMPORTING
+        !ig_header                      TYPE any OPTIONAL
       RETURNING
         VALUE(rv_abap_language_version) TYPE uccheck
       RAISING
@@ -114,7 +133,11 @@ CLASS zcl_abapgit_objects_super IMPLEMENTATION.
 
   METHOD clear_abap_language_version.
 
-    " Used during serializing of objects
+    " This method is used during serializing of objects
+    "
+    " ms_item-abap_language_version is the ABAP language version of the repository
+    " cv_abap_language_version is the ABAP language version of the current object
+
     IF ms_item-abap_language_version = zcl_abapgit_abap_language_vers=>c_no_abap_language_version.
       " Ignore ABAP language version
       CLEAR cv_abap_language_version.
@@ -261,6 +284,17 @@ CLASS zcl_abapgit_objects_super IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD deserialize_longtexts_aff.
+
+    zcl_abapgit_factory=>get_longtexts( )->deserialize_aff(
+      iv_object_name   = ms_item-obj_name
+      iv_longtext_id   = iv_longtext_id
+      iv_main_language = mv_language
+      io_files         = mo_files ).
+
+  ENDMETHOD.
+
+
   METHOD exists_a_lock_entry_for.
 
     DATA: lt_lock_entries TYPE STANDARD TABLE OF seqg3.
@@ -299,6 +333,21 @@ CLASS zcl_abapgit_objects_super IMPLEMENTATION.
 
 
   METHOD get_abap_language_version.
+
+    FIELD-SYMBOLS <lv_abap_language_version> TYPE any.
+
+    IF ms_item-abap_language_version = zcl_abapgit_abap_language_vers=>c_no_abap_language_version.
+      RETURN.
+    ENDIF.
+
+    IF ig_header IS SUPPLIED.
+      ASSIGN COMPONENT 'ABAP_LANGUAGE_VERSION' OF STRUCTURE ig_header TO <lv_abap_language_version>.
+      IF sy-subrc = 0.
+        rv_abap_language_version = <lv_abap_language_version>.
+        clear_abap_language_version( CHANGING cv_abap_language_version = rv_abap_language_version ).
+        RETURN.
+      ENDIF.
+    ENDIF.
 
     " This is limited to DDIC objects
     TRY.
@@ -357,9 +406,34 @@ CLASS zcl_abapgit_objects_super IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD serialize_longtexts_aff.
+    zcl_abapgit_factory=>get_longtexts( )->serialize_aff(
+      iv_object_name   = ms_item-obj_name
+*      iv_longtext_name = iv_longtext_name
+      iv_longtext_id   = iv_longtext_id
+      it_dokil         = it_dokil
+      io_files         = mo_files ).
+  ENDMETHOD.
+
+
+  METHOD serialize_longtexts_multiple.
+
+    zcl_abapgit_factory=>get_longtexts( )->serialize_multiple(
+      iv_object_name  = ms_item-obj_name
+      it_longtext_ids = it_longtext_ids
+      io_i18n_params  = mo_i18n_params
+      ii_xml          = ii_xml ).
+
+  ENDMETHOD.
+
+
   METHOD set_abap_language_version.
 
-    " Used during deserializing of objects
+    " This method is used during deserializing of objects
+    "
+    " ms_item-abap_language_version is the ABAP language version of the repository
+    " cv_abap_language_version is the ABAP language version of the current object
+
     IF ms_item-abap_language_version = zcl_abapgit_abap_language_vers=>c_no_abap_language_version.
       " ABAP language version is derived from object type and target package (see zcl_abapgit_objects->deserialize)
       cv_abap_language_version = ms_item-abap_language_version.

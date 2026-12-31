@@ -37,17 +37,25 @@ INTERFACE zif_abapgit_definitions
   TYPES:
     ty_files_item_by_file_tt TYPE SORTED TABLE OF ty_file_item WITH UNIQUE KEY file-path file-filename.
   TYPES:
+    ty_files TYPE STANDARD TABLE OF zif_abapgit_git_definitions=>ty_file WITH DEFAULT KEY.
+  TYPES:
+    BEGIN OF ty_zip_result,
+      xstr       TYPE xstring,
+      incomplete TYPE abap_bool,
+    END OF ty_zip_result.
+  TYPES:
     ty_yes_no         TYPE c LENGTH 1,
     ty_yes_no_partial TYPE c LENGTH 1.
   TYPES:
     BEGIN OF ty_overwrite.
       INCLUDE TYPE ty_item.
   TYPES:
-      state    TYPE c LENGTH 2,
-      action   TYPE i,
-      icon     TYPE icon_d,
-      text     TYPE string,
-      decision TYPE ty_yes_no,
+      changed_by TYPE syuname,
+      state      TYPE c LENGTH 2,
+      action     TYPE i,
+      icon       TYPE icon_d,
+      text       TYPE string,
+      decision   TYPE ty_yes_no,
     END OF ty_overwrite .
   TYPES:
     ty_overwrite_tt TYPE STANDARD TABLE OF ty_overwrite WITH DEFAULT KEY
@@ -76,13 +84,15 @@ INTERFACE zif_abapgit_definitions
     END OF ty_transport .
   TYPES:
     BEGIN OF ty_deserialize_checks,
-      overwrite       TYPE ty_overwrite_tt,
-      warning_package TYPE ty_overwrite_tt,
-      data_loss       TYPE ty_overwrite_tt,
-      requirements    TYPE ty_requirements,
-      dependencies    TYPE ty_dependencies,
-      transport       TYPE ty_transport,
-      customizing     TYPE ty_transport,
+      overwrite             TYPE ty_overwrite_tt,
+      overwrite_files       TYPE ty_files,
+      warning_package       TYPE ty_overwrite_tt,
+      data_loss             TYPE ty_overwrite_tt,
+      delete_tabl_with_data TYPE ty_overwrite_tt,
+      requirements          TYPE ty_requirements,
+      dependencies          TYPE ty_dependencies,
+      transport             TYPE ty_transport,
+      customizing           TYPE ty_transport,
     END OF ty_deserialize_checks .
   TYPES:
     BEGIN OF ty_delete_checks,
@@ -268,6 +278,7 @@ INTERFACE zif_abapgit_definitions
       documentation                 TYPE string VALUE 'documentation',
       flow                          TYPE string VALUE 'flow',
       git_branch_create             TYPE string VALUE 'git_branch_create',
+      git_branch_create_from        TYPE string VALUE 'git_branch_create_from',
       git_branch_delete             TYPE string VALUE 'git_branch_delete',
       git_branch_merge              TYPE string VALUE 'git_branch_merge',
       git_branch_switch             TYPE string VALUE 'git_branch_switch',
@@ -282,15 +293,19 @@ INTERFACE zif_abapgit_definitions
       go_commit                     TYPE string VALUE 'go_commit',
       go_db                         TYPE string VALUE 'go_db',
       go_debuginfo                  TYPE string VALUE 'go_debuginfo',
+      go_statistics                 TYPE string VALUE 'go_statistics',
       go_explore                    TYPE string VALUE 'go_explore',
       go_file_diff                  TYPE string VALUE 'go_file_diff',
       go_home                       TYPE string VALUE 'go_home',
       go_patch                      TYPE string VALUE 'go_patch',
+      go_patch_me                   TYPE string VALUE 'go_patch_me',
       go_repo                       TYPE string VALUE 'go_repo',
       go_repo_diff                  TYPE string VALUE 'go_repo_diff',
+      go_repo_diff_me               TYPE string VALUE 'go_repo_diff_me',
       go_settings                   TYPE string VALUE 'go_settings',
       go_settings_personal          TYPE string VALUE 'go_settings_personal',
       go_stage                      TYPE string VALUE 'go_stage',
+      go_stage_me                   TYPE string VALUE 'go_stage_me',
       go_stage_transport            TYPE string VALUE 'go_stage_transport',
       go_tutorial                   TYPE string VALUE 'go_tutorial',
       goto_message                  TYPE string VALUE 'goto_message',
@@ -303,7 +318,6 @@ INTERFACE zif_abapgit_definitions
       jump_user                     TYPE string VALUE 'jump_user',
       performance_test              TYPE string VALUE 'performance_test',
       repo_activate_objects         TYPE string VALUE 'repo_activate_objects',
-      repo_add_all_obj_to_trans_req TYPE string VALUE 'repo_add_all_obj_to_trans_req',
       repo_background               TYPE string VALUE 'repo_background',
       repo_change_package           TYPE string VALUE 'repo_change_package',
       repo_code_inspector           TYPE string VALUE 'repo_code_inspector',

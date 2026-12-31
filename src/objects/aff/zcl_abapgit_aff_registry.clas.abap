@@ -53,11 +53,16 @@ CLASS ZCL_ABAPGIT_AFF_REGISTRY IMPLEMENTATION.
     register( 'CHKO' ).
     register( 'CHKV' ).
     register( 'COTA' ).
+    register( 'DESD' ).
     register( 'DRTY' ).
     register( 'DTEB' ).
     register( 'DSFI' ).
     register( 'DRAS' ).
     register( 'DSFD' ).
+    register( iv_obj_type     = 'DOMA'
+              iv_experimental = abap_true ).
+    register( iv_obj_type     = 'DTEL'
+              iv_experimental = abap_true ).
     register( 'EVTB' ).
     register( 'EEEC' ).
     register( 'GSMP' ).
@@ -72,6 +77,8 @@ CLASS ZCL_ABAPGIT_AFF_REGISTRY IMPLEMENTATION.
     register( 'UIAD' ).
     register( 'UIPG' ).
     register( 'UIST' ).
+    register( 'DTSC' ).
+    register( 'DTIX' ).
   ENDMETHOD.
 
 
@@ -81,6 +88,21 @@ CLASS ZCL_ABAPGIT_AFF_REGISTRY IMPLEMENTATION.
     ls_registry_entry-obj_type = iv_obj_type.
     ls_registry_entry-experimental = iv_experimental.
     INSERT ls_registry_entry INTO TABLE gt_registry.
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_aff_registry~is_experimental_object_type.
+
+    DATA ls_registry_entry TYPE ty_registry_entry.
+
+    IF gt_registry IS INITIAL.
+      initialize_registry_table( ).
+    ENDIF.
+
+    READ TABLE gt_registry WITH TABLE KEY obj_type = iv_obj_type INTO ls_registry_entry.
+    IF sy-subrc = 0.
+      rv_result = ls_registry_entry-experimental.
+    ENDIF.
   ENDMETHOD.
 
 

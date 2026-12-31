@@ -150,8 +150,8 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD zif_abapgit_gitv2_porcelain~commits_last_year.
-
+  METHOD zif_abapgit_gitv2_porcelain~commits_last_days.
+* including trees
     DATA lv_xstring   TYPE xstring.
     DATA lt_arguments TYPE string_table.
     DATA lv_argument  TYPE string.
@@ -159,8 +159,9 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
 
 
     ASSERT lines( it_sha1 ) > 0.
+    ASSERT iv_days > 0.
 
-    lv_argument = |deepen-since { zcl_abapgit_git_time=>get_one_year_ago( ) }|.
+    lv_argument = |deepen-since { zcl_abapgit_git_time=>get_unix_days_ago( iv_days ) }|.
     APPEND lv_argument TO lt_arguments.
     LOOP AT it_sha1 INTO lv_sha1.
       lv_argument = |want { lv_sha1 }|.
@@ -178,7 +179,6 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
       it_arguments = lt_arguments ).
 
     rt_objects = decode_pack( lv_xstring ).
-    DELETE rt_objects WHERE type <> zif_abapgit_git_definitions=>c_type-commit.
 
   ENDMETHOD.
 
@@ -217,6 +217,34 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD zif_abapgit_gitv2_porcelain~fetch_blobs.
+
+    DATA lv_xstring   TYPE xstring.
+    DATA lt_arguments TYPE string_table.
+    DATA lv_argument  TYPE string.
+    DATA lv_sha1      LIKE LINE OF it_sha1.
+
+
+    ASSERT lines( it_sha1 ) > 0.
+
+    LOOP AT it_sha1 INTO lv_sha1.
+      lv_argument = |want { lv_sha1 }|.
+      APPEND lv_argument TO lt_arguments.
+    ENDLOOP.
+    APPEND 'no-progress' TO lt_arguments.
+    APPEND 'done' TO lt_arguments.
+
+    lv_xstring = send_command(
+      iv_url       = iv_url
+      iv_service   = c_service-upload
+      iv_command   = |fetch|
+      it_arguments = lt_arguments ).
+
+    rt_objects = decode_pack( lv_xstring ).
+
+  ENDMETHOD.
+
+
   METHOD zif_abapgit_gitv2_porcelain~list_branches.
     DATA lv_xstring   TYPE xstring.
     DATA lt_arguments TYPE string_table.
@@ -235,7 +263,7 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
       it_arguments = lt_arguments ).
 
     " add dummy packet so the v1 branch parsing can be reused
-    lv_data = |0004\n{ zcl_abapgit_convert=>xstring_to_string_utf8( lv_xstring ) }|.
+    lv_data = |0004\n{ zcl_abapgit_convert=>xstring_to_string_utf8_raw( lv_xstring ) }|.
 
     CREATE OBJECT ro_list TYPE zcl_abapgit_git_branch_list
       EXPORTING
@@ -256,7 +284,7 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
       iv_url  = iv_url
       it_sha1 = lt_sha1 ).
 
-    rt_expanded = zcl_abapgit_git_porcelain=>full_tree(
+    rt_expanded = zcl_abapgit_git_objects=>full_tree(
       it_objects = lt_objects
       iv_parent  = iv_sha1 ).
 

@@ -13,7 +13,6 @@ INTERFACE zif_abapgit_persist_user
       parallel_proc_disabled TYPE abap_bool,
       icon_scaling           TYPE c LENGTH 1,
       ui_theme               TYPE string,
-      hide_sapgui_hint       TYPE abap_bool,
       activate_wo_popup      TYPE abap_bool,
       label_colors           TYPE string,
       default_git_uname      TYPE string,
@@ -29,10 +28,12 @@ INTERFACE zif_abapgit_persist_user
     END OF ty_list_settings.
 
   TYPES: BEGIN OF ty_flow_settings,
-            only_my_transports  TYPE abap_bool,
             hide_full_matches   TYPE abap_bool,
             hide_matching_files TYPE abap_bool,
             hide_conflicts      TYPE abap_bool,
+            show_details        TYPE abap_bool,
+            username_filter     TYPE syuname,
+            sort_order          TYPE string,
           END OF ty_flow_settings.
 
   METHODS get_changes_only

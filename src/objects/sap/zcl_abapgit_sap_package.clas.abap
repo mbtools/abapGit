@@ -1,15 +1,16 @@
 CLASS zcl_abapgit_sap_package DEFINITION
   PUBLIC
   CREATE PRIVATE
-  GLOBAL FRIENDS zcl_abapgit_factory .
+  GLOBAL FRIENDS zcl_abapgit_factory.
 
   PUBLIC SECTION.
 
-    INTERFACES zif_abapgit_sap_package .
+    INTERFACES zif_abapgit_sap_package.
 
     METHODS constructor
       IMPORTING
-        !iv_package TYPE devclass .
+        !iv_package TYPE devclass.
+
   PROTECTED SECTION.
   PRIVATE SECTION.
     DATA mv_package TYPE devclass.
@@ -22,33 +23,6 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
 
   METHOD constructor.
     mv_package = iv_package.
-  ENDMETHOD.
-
-
-  METHOD zif_abapgit_sap_package~get_default_transport_layer.
-
-    " Get default transport layer
-    TRY.
-        CALL FUNCTION 'TR_GET_TRANSPORT_TARGET'
-          EXPORTING
-            iv_use_default             = abap_true
-            iv_get_layer_only          = abap_true
-          IMPORTING
-            ev_layer                   = rv_transport_layer
-          EXCEPTIONS
-            wrong_call                 = 1
-            invalid_input              = 2
-            cts_initialization_failure = 3
-            OTHERS                     = 4.
-        IF sy-subrc <> 0.
-      " Return empty layer (i.e. "local workbench request" for the package)
-          CLEAR rv_transport_layer.
-        ENDIF.
-      CATCH cx_sy_dyn_call_illegal_func.
-* the function module doesnt exist in open-abap
-        CLEAR rv_transport_layer.
-    ENDTRY.
-
   ENDMETHOD.
 
 
@@ -82,12 +56,39 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD zif_abapgit_sap_package~check_object_type.
+
+    " check package restrictions, closed package, descriptive or
+    " functional package
+    cl_pak_object_types=>check_object_type(
+      EXPORTING
+        i_working_mode         = 'I'
+        i_package_name         = mv_package
+        i_pgmid                = 'R3TR'
+        i_object_type          = iv_obj_type
+      EXCEPTIONS
+        wrong_object_type      = 1
+        package_not_extensible = 2
+        package_not_loaded     = 3
+        OTHERS                 = 4 ).
+    CASE sy-subrc.
+      WHEN 0.
+        RETURN.
+      WHEN 2.
+        zcx_abapgit_exception=>raise( |Object type { iv_obj_type } not allowed for package { mv_package }| ).
+      WHEN OTHERS.
+        zcx_abapgit_exception=>raise_t100( ).
+    ENDCASE.
+
+  ENDMETHOD.
+
+
   METHOD zif_abapgit_sap_package~create.
 
-    DATA: lv_err     TYPE string,
-          li_package TYPE REF TO if_package,
-          ls_package TYPE scompkdtln.
-
+    DATA: lv_err       TYPE string,
+          li_package   TYPE REF TO if_package,
+          ls_package   TYPE scompkdtln,
+          lv_component TYPE dlvunit.
 
     ASSERT NOT is_package-devclass IS INITIAL.
 
@@ -99,7 +100,8 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
         unexpected_error           = 2
         intern_err                 = 3
         no_access                  = 4
-        object_locked_and_modified = 5 ).
+        object_locked_and_modified = 5
+        OTHERS                     = 6 ).
     IF sy-subrc = 0.
       " Package already exists. We assume this is fine. Its properties might be changed later at
       " DEVC deserialization.
@@ -108,10 +110,15 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
 
     MOVE-CORRESPONDING is_package TO ls_package.
 
-    " Set software component to 'HOME' if none is set at this point.
+    " Set software component to HOME or ZCUSTOM_DEVELOPMENT (ABAP Cloud) if none is set at this point.
     " Otherwise SOFTWARE_COMPONENT_INVALID will be raised.
     IF ls_package-dlvunit IS INITIAL.
-      ls_package-dlvunit = 'HOME'.
+      IF is_package-packkind = zif_abapgit_aff_types_v1=>co_abap_language_version-cloud_development.
+        ls_package-parentcl = 'ZCUSTOM_DEVELOPMENT'.
+        ls_package-dlvunit  = 'ZCUSTOM_DEVELOPMENT'.
+      ELSE.
+        ls_package-dlvunit = 'HOME'.
+      ENDIF.
     ENDIF.
 
     " For transportable packages, get default transport and layer
@@ -119,10 +126,22 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
       ls_package-pdevclass = zif_abapgit_sap_package~get_default_transport_layer( ).
     ENDIF.
 
+    " Derive change recording based on software component (top level package)
+    IF ls_package-parentcl IS INITIAL AND ls_package-dlvunit IS NOT INITIAL.
+      "L: Local customer developments (standard)
+      "Z: Local generations
+      "J: Local customer developments (ABAP for cloud development)
+      SELECT SINGLE component FROM cvers INTO lv_component
+        WHERE component = ls_package-dlvunit AND comp_type IN ('L', 'Z', 'J').
+      IF sy-subrc <> 0.
+        ls_package-korrflag = abap_true.
+      ENDIF.
+    ENDIF.
+
     cl_package_factory=>create_new_package(
       EXPORTING
         i_reuse_deleted_object     = abap_true
-*        i_suppress_dialog          = abap_true " does not exist in 730
+*       i_suppress_dialog          = abap_true " does not exist in 730
       IMPORTING
         e_package                  = li_package
       CHANGING
@@ -145,10 +164,10 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
         unexpected_error           = 15
         intern_err                 = 16
         no_access                  = 17
-*        invalid_translation_depth  = 18
-*        wrong_mainpack_value       = 19
-*        superpackage_invalid       = 20
-*        error_in_cts_checks        = 21
+*       invalid_translation_depth  = 18
+*       wrong_mainpack_value       = 19
+*       superpackage_invalid       = 20
+*       error_in_cts_checks        = 21
         OTHERS                     = 18 ).
     IF sy-subrc <> 0.
       zcx_abapgit_exception=>raise_t100( ).
@@ -195,6 +214,7 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
     DATA: li_parent TYPE REF TO if_package,
           ls_child  TYPE zif_abapgit_sap_package=>ty_create.
 
+    FIELD-SYMBOLS <lv_package_kind> TYPE uccheck.
 
     cl_package_factory=>load_package(
       EXPORTING
@@ -206,18 +226,26 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
         unexpected_error           = 2
         intern_err                 = 3
         no_access                  = 4
-        object_locked_and_modified = 5 ).
+        object_locked_and_modified = 5
+        OTHERS                     = 6 ).
     IF sy-subrc <> 0.
       zcx_abapgit_exception=>raise_t100( ).
     ENDIF.
 
     ls_child-devclass  = iv_child.
+    ls_child-korrflag  = li_parent->wbo_korr_flag.
     ls_child-dlvunit   = li_parent->software_component.
     ls_child-component = li_parent->application_component.
     ls_child-ctext     = iv_child.
     ls_child-parentcl  = mv_package.
     ls_child-pdevclass = li_parent->transport_layer.
     ls_child-as4user   = sy-uname.
+
+    " Interface does not contain ABAP language version (package_kind) in lower releases
+    ASSIGN li_parent->('PACKAGE_KIND') TO <lv_package_kind>.
+    IF sy-subrc = 0.
+      ls_child-packkind = <lv_package_kind>.
+    ENDIF.
 
     zif_abapgit_sap_package~create( ls_child ).
 
@@ -228,12 +256,17 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
 
     DATA: ls_package TYPE zif_abapgit_sap_package=>ty_create.
 
-
-    ls_package-devclass  = mv_package.
-    ls_package-ctext     = mv_package.
-    ls_package-parentcl  = '$TMP'.
-    ls_package-dlvunit   = 'LOCAL'.
-    ls_package-as4user   = sy-uname.
+    ls_package-devclass = mv_package.
+    ls_package-ctext    = mv_package.
+    IF iv_abap_language_version = zif_abapgit_aff_types_v1=>co_abap_language_version-cloud_development.
+      ls_package-parentcl = 'ZLOCAL'.
+      ls_package-dlvunit  = 'ZLOCAL'.
+    ELSE.
+      ls_package-parentcl = '$TMP'.
+      ls_package-dlvunit  = 'LOCAL'.
+    ENDIF.
+    ls_package-as4user  = sy-uname.
+    ls_package-packkind = iv_abap_language_version.
 
     zif_abapgit_sap_package~create( ls_package ).
 
@@ -250,7 +283,8 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
         unexpected_error           = 2
         intern_err                 = 3
         no_access                  = 4
-        object_locked_and_modified = 5 ).
+        object_locked_and_modified = 5
+        OTHERS                     = 6 ).
     rv_bool = boolc( sy-subrc <> 1 ).
 
   ENDMETHOD.
@@ -259,6 +293,8 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
   METHOD zif_abapgit_sap_package~get.
 
     DATA li_package TYPE REF TO if_package.
+
+    FIELD-SYMBOLS <lv_package_kind> TYPE uccheck.
 
     cl_package_factory=>load_package(
       EXPORTING
@@ -284,6 +320,40 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
     rs_package-parentcl  = li_package->super_package_name.
     rs_package-pdevclass = li_package->transport_layer.
     rs_package-as4user   = li_package->changed_by.
+    rs_package-korrflag  = li_package->wbo_korr_flag.
+
+    " Interface does not contain ABAP language version (package_kind) in lower releases
+    ASSIGN li_package->('PACKAGE_KIND') TO <lv_package_kind>.
+    IF sy-subrc = 0.
+      rs_package-packkind = <lv_package_kind>.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_sap_package~get_default_transport_layer.
+
+    " Get default transport layer
+    TRY.
+        CALL FUNCTION 'TR_GET_TRANSPORT_TARGET'
+          EXPORTING
+            iv_use_default             = abap_true
+            iv_get_layer_only          = abap_true
+          IMPORTING
+            ev_layer                   = rv_transport_layer
+          EXCEPTIONS
+            wrong_call                 = 1
+            invalid_input              = 2
+            cts_initialization_failure = 3
+            OTHERS                     = 4.
+        IF sy-subrc <> 0.
+          " Return empty layer (i.e. "local workbench request" for the package)
+          CLEAR rv_transport_layer.
+        ENDIF.
+      CATCH cx_sy_dyn_call_illegal_func.
+* the function module doesnt exist in open-abap
+        CLEAR rv_transport_layer.
+    ENDTRY.
 
   ENDMETHOD.
 
@@ -347,7 +417,7 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
 
   METHOD zif_abapgit_sap_package~list_subpackages.
 
-    DATA: lt_list     LIKE rt_list.
+    DATA lt_list LIKE rt_list.
 
     SELECT devclass FROM tdevc
       INTO TABLE lt_list
@@ -374,7 +444,6 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
     DATA: lt_list   LIKE rt_list,
           lv_parent TYPE tdevc-parentcl.
 
-
     APPEND mv_package TO rt_list.
 
     lv_parent = zif_abapgit_sap_package~read_parent( ).
@@ -388,6 +457,7 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
 
 
   METHOD zif_abapgit_sap_package~read_description.
+
     DATA li_package TYPE REF TO if_package.
 
     cl_package_factory=>load_package(
@@ -408,6 +478,14 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
     ENDIF.
 
     rv_description = li_package->short_text.
+
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_sap_package~read_namespace.
+    SELECT SINGLE namespace FROM tdevc
+      INTO rv_namespace
+      WHERE devclass = mv_package ##SUBRC_OK.           "#EC CI_GENBUFF
   ENDMETHOD.
 
 
@@ -429,6 +507,22 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD zif_abapgit_sap_package~update_tree.
+
+    DATA lv_tree TYPE string.
+
+    " update package tree for SE80
+    lv_tree = 'EU_' && mv_package.
+
+    CALL FUNCTION 'WB_TREE_ACTUALIZE'
+      EXPORTING
+        tree_name              = lv_tree
+        without_crossreference = abap_true
+        with_tcode_index       = abap_true.
+
+  ENDMETHOD.
+
+
   METHOD zif_abapgit_sap_package~validate_name.
 
     IF mv_package IS INITIAL.
@@ -447,7 +541,8 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
         undefined_name       = 1
         wrong_name_prefix    = 2
         reserved_local_name  = 3
-        invalid_package_name = 4 ).
+        invalid_package_name = 4
+        OTHERS               = 5 ).
     IF sy-subrc <> 0.
       zcx_abapgit_exception=>raise( |Package name { mv_package } is not valid| ).
     ENDIF.

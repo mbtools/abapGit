@@ -6,6 +6,12 @@ CLASS zcl_abapgit_flow_logic DEFINITION PUBLIC.
       RAISING
         zcx_abapgit_exception.
 
+    CLASS-METHODS get_involved_users
+      IMPORTING
+        is_information  TYPE zif_abapgit_flow_logic=>ty_information
+      RETURNING
+        VALUE(rt_users) TYPE zif_abapgit_flow_logic=>ty_users_tt.
+
     CLASS-METHODS consolidate
       IMPORTING
         ii_online             TYPE REF TO zif_abapgit_repo_online
@@ -23,18 +29,36 @@ CLASS zcl_abapgit_flow_logic DEFINITION PUBLIC.
         VALUE(rt_repos)   TYPE ty_repos_tt
       RAISING
         zcx_abapgit_exception.
+
+    TYPES: BEGIN OF ty_update_result,
+             updated TYPE i,
+             errors  TYPE i,
+             skipped TYPE i,
+           END OF ty_update_result.
+
+    CLASS-METHODS update_all_branches
+      IMPORTING
+        it_features      TYPE zif_abapgit_flow_logic=>ty_features
+      RETURNING
+        VALUE(rs_result) TYPE ty_update_result
+      RAISING
+        zcx_abapgit_exception.
   PROTECTED SECTION.
   PRIVATE SECTION.
 
+    CONSTANTS c_max_missing_files TYPE i VALUE 1000.
+
     TYPES: BEGIN OF ty_transport,
-             trkorr   TYPE trkorr,
-             title    TYPE string,
-             object   TYPE e071-object,
-             obj_name TYPE e071-obj_name,
-             devclass TYPE tadir-devclass,
+             trkorr     TYPE trkorr,
+             title      TYPE string,
+             object     TYPE tadir-object,
+             obj_name   TYPE tadir-obj_name,
+             devclass   TYPE tadir-devclass,
+             created_on TYPE d,
+             changed_at TYPE timestamp,
            END OF ty_transport.
 
-    TYPES ty_transports_tt TYPE STANDARD TABLE OF ty_transport WITH DEFAULT KEY.
+    TYPES ty_transports_tt TYPE STANDARD TABLE OF ty_transport WITH NON-UNIQUE KEY trkorr.
 
     TYPES ty_trkorr_tt TYPE STANDARD TABLE OF trkorr WITH DEFAULT KEY.
 
@@ -48,7 +72,7 @@ CLASS zcl_abapgit_flow_logic DEFINITION PUBLIC.
 
     CLASS-METHODS check_files
       IMPORTING
-        it_local          TYPE zif_abapgit_definitions=>ty_files_item_tt
+        it_local          TYPE zif_abapgit_flow_logic=>ty_local_files
         it_features       TYPE zif_abapgit_flow_logic=>ty_features
       CHANGING
         ct_main_expanded  TYPE zif_abapgit_git_definitions=>ty_expanded_tt
@@ -66,7 +90,7 @@ CLASS zcl_abapgit_flow_logic DEFINITION PUBLIC.
       IMPORTING
         ii_repo          TYPE REF TO zif_abapgit_repo
         it_main_expanded TYPE zif_abapgit_git_definitions=>ty_expanded_tt
-        it_local         TYPE zif_abapgit_definitions=>ty_files_item_tt
+        it_local         TYPE zif_abapgit_flow_logic=>ty_local_files
       CHANGING
         ct_features      TYPE zif_abapgit_flow_logic=>ty_features
         ct_transports    TYPE ty_transports_tt
@@ -83,19 +107,10 @@ CLASS zcl_abapgit_flow_logic DEFINITION PUBLIC.
       IMPORTING
         iv_trkorr        TYPE trkorr
         it_transports    TYPE ty_transports_tt
-        it_local         TYPE zif_abapgit_definitions=>ty_files_item_tt
+        it_local         TYPE zif_abapgit_flow_logic=>ty_local_files
         it_main_expanded TYPE zif_abapgit_git_definitions=>ty_expanded_tt
       CHANGING
         cs_feature       TYPE zif_abapgit_flow_logic=>ty_feature
-      RAISING
-        zcx_abapgit_exception.
-
-    CLASS-METHODS find_up_to_date
-      IMPORTING
-        iv_url      TYPE string
-        it_branches TYPE zif_abapgit_git_definitions=>ty_git_branch_list_tt
-      CHANGING
-        ct_features TYPE zif_abapgit_flow_logic=>ty_features
       RAISING
         zcx_abapgit_exception.
 
@@ -109,7 +124,7 @@ CLASS zcl_abapgit_flow_logic DEFINITION PUBLIC.
 
     CLASS-METHODS add_local_status
       IMPORTING
-        it_local    TYPE zif_abapgit_definitions=>ty_files_item_tt
+        it_local    TYPE zif_abapgit_flow_logic=>ty_local_files
       CHANGING
         ct_features TYPE zif_abapgit_flow_logic=>ty_features
       RAISING
@@ -137,15 +152,37 @@ CLASS zcl_abapgit_flow_logic DEFINITION PUBLIC.
         it_all_transports      TYPE ty_transports_tt
         it_features            TYPE zif_abapgit_flow_logic=>ty_features
       RETURNING
-        VALUE(rt_local)        TYPE zif_abapgit_definitions=>ty_files_item_tt
+        VALUE(rt_local)        TYPE zif_abapgit_flow_logic=>ty_local_files
       RAISING
         zcx_abapgit_exception.
+
+    CLASS-METHODS read_transport_users
+      IMPORTING
+        iv_trkorr       TYPE trkorr
+      RETURNING
+        VALUE(rt_users) TYPE zif_abapgit_flow_logic=>ty_users_tt
+      RAISING
+        zcx_abapgit_exception.
+
+    CLASS-METHODS get_latest_task_timestamp
+      IMPORTING
+        iv_trkorr            TYPE trkorr
+      RETURNING
+        VALUE(rv_changed_at) TYPE timestamp
+      RAISING
+        zcx_abapgit_exception.
+
+    CLASS-METHODS find_github_username
+      IMPORTING
+        it_repos           TYPE ty_repos_tt
+      RETURNING
+        VALUE(rv_username) TYPE string.
 
 ENDCLASS.
 
 
 
-CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
+CLASS zcl_abapgit_flow_logic IMPLEMENTATION.
 
 
   METHOD add_local_status.
@@ -178,9 +215,8 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
     DATA lv_extension    TYPE string.
     DATA lv_main_file    TYPE string.
 
-
-    FIELD-SYMBOLS <ls_transport> LIKE LINE OF it_transports.
-    FIELD-SYMBOLS <ls_local>     LIKE LINE OF it_local.
+    FIELD-SYMBOLS <ls_transport>     LIKE LINE OF it_transports.
+    FIELD-SYMBOLS <ls_local>         LIKE LINE OF it_local.
     FIELD-SYMBOLS <ls_main_expanded> LIKE LINE OF it_main_expanded.
 
 
@@ -227,6 +263,11 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
         CONCATENATE '.' lv_extension INTO lv_extension.
         lv_filename = lv_main_file.
         REPLACE FIRST OCCURRENCE OF lv_extension IN lv_filename WITH '*'.
+
+        IF lv_filename = 'package.devc*'.
+* this might leave deleted packages in git, but its okay for now
+          CONTINUE.
+        ENDIF.
 
         LOOP AT it_main_expanded ASSIGNING <ls_main_expanded>
             WHERE name CP lv_filename.
@@ -322,11 +363,12 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
     lt_features = get( )-features.
 
     LOOP AT lt_features INTO ls_feature WHERE repo-key = li_repo->get_key( ).
+      " IF ls_feature-branch-display_name IS NOT INITIAL
+      "     AND ls_feature-branch-up_to_date = abap_false.
+      "   lv_string = |Branch <tt>{ ls_feature-branch-display_name }</tt> is not up to date|.
+      "   INSERT lv_string INTO TABLE rs_consolidate-errors.
+      " ELSE
       IF ls_feature-branch-display_name IS NOT INITIAL
-          AND ls_feature-branch-up_to_date = abap_false.
-        lv_string = |Branch <tt>{ ls_feature-branch-display_name }</tt> is not up to date|.
-        INSERT lv_string INTO TABLE rs_consolidate-errors.
-      ELSEIF ls_feature-branch-display_name IS NOT INITIAL
           AND ls_feature-transport-trkorr IS INITIAL
           AND lines( ls_feature-changed_files ) > 0.
 * its okay if the changes are outside the starting folder
@@ -358,7 +400,7 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
     DATA lt_tadir    TYPE zif_abapgit_definitions=>ty_tadir_tt.
     DATA lt_filter   TYPE zif_abapgit_definitions=>ty_tadir_tt.
     DATA lo_filter   TYPE REF TO zcl_abapgit_object_filter_obj.
-    DATA lt_local    TYPE zif_abapgit_definitions=>ty_files_item_tt.
+    DATA lt_local    TYPE zif_abapgit_flow_logic=>ty_local_files.
     DATA lt_features TYPE zif_abapgit_flow_logic=>ty_features.
     DATA li_repo     TYPE REF TO zif_abapgit_repo.
     DATA lt_main_expanded TYPE zif_abapgit_git_definitions=>ty_expanded_tt.
@@ -368,6 +410,9 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
     DATA ls_result   LIKE LINE OF lt_features.
     DATA lt_all_transports TYPE ty_transports_tt.
     DATA lv_filename TYPE string.
+    DATA lv_warning TYPE string.
+    DATA lv_count   TYPE i.
+    DATA ls_missing_remote LIKE LINE OF cs_information-missing_remote.
 
 
     FIELD-SYMBOLS <ls_tadir> LIKE LINE OF lt_tadir.
@@ -389,7 +434,9 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
 
     zcl_abapgit_flow_git=>find_changes_in_git(
       EXPORTING
-        ii_repo_online   = ii_online
+        iv_url           = ii_online->get_url( )
+        io_dot           = li_repo->get_dot_abapgit( )
+        iv_package       = li_repo->get_package( )
         it_branches      = lt_branches
       IMPORTING
         et_main_expanded = lt_main_expanded
@@ -397,14 +444,15 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
         ct_features      = lt_features ).
 
     lt_tadir = zcl_abapgit_factory=>get_tadir( )->read(
-      iv_package      = li_repo->get_package( )
-      io_dot          = li_repo->get_dot_abapgit( )
-      iv_check_exists = abap_true ).
+      iv_package        = li_repo->get_package( )
+      io_dot            = li_repo->get_dot_abapgit( )
+      iv_ignore_delflag = abap_true
+      iv_check_exists   = abap_false ).
 
     lt_all_transports = find_open_transports( ).
 
     LOOP AT lt_tadir ASSIGNING <ls_tadir>.
-" skip the object is in any open transport
+" skip the object if it is in any open transport
       READ TABLE lt_all_transports WITH KEY object = <ls_tadir>-object obj_name = <ls_tadir>-obj_name TRANSPORTING NO FIELDS.
       IF sy-subrc = 0 AND <ls_tadir>-object <> 'DEVC'.
 * todo: this is not correct for AFF enabled objects
@@ -426,9 +474,6 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
           CHANGING
             ct_main_expanded  = lt_main_expanded
             ct_missing_remote = cs_information-missing_remote ).
-        IF lines( cs_information-missing_remote ) > 1000.
-          INSERT `Only first 1000 missing files shown` INTO TABLE cs_information-warnings.
-        ENDIF.
       ENDIF.
     ENDLOOP.
 
@@ -443,6 +488,20 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
         CHANGING
           ct_main_expanded  = lt_main_expanded
           ct_missing_remote = cs_information-missing_remote ).
+    ENDIF.
+
+    IF lines( cs_information-missing_remote ) > c_max_missing_files.
+      lv_warning = |Only first { c_max_missing_files } missing files shown, {
+        lines( cs_information-missing_remote ) } total|.
+      INSERT lv_warning INTO TABLE cs_information-warnings.
+
+      lv_count = 0.
+      LOOP AT cs_information-missing_remote INTO ls_missing_remote.
+        lv_count = lv_count + 1.
+        IF lv_count > c_max_missing_files.
+          DELETE TABLE cs_information-missing_remote FROM ls_missing_remote.
+        ENDIF.
+      ENDLOOP.
     ENDIF.
 
 * todo: double check, there might have been changes while consolidation is running
@@ -510,30 +569,54 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
 
   METHOD find_open_transports.
 
-    DATA lt_trkorr   TYPE zif_abapgit_cts_api=>ty_trkorr_tt.
-    DATA lv_trkorr   LIKE LINE OF lt_trkorr.
-    DATA ls_result   LIKE LINE OF rt_transports.
-    DATA lt_objects  TYPE zif_abapgit_cts_api=>ty_transport_obj_tt.
-    DATA lv_obj_name TYPE tadir-obj_name.
-    DATA lt_date     TYPE zif_abapgit_cts_api=>ty_date_range.
-    DATA ls_date     LIKE LINE OF lt_date.
-
+    DATA lt_trkorr    TYPE zif_abapgit_cts_api=>ty_trkorr_tt.
+    DATA lv_trkorr    LIKE LINE OF lt_trkorr.
+    DATA ls_result    LIKE LINE OF rt_transports.
+    DATA lt_objects   TYPE zif_abapgit_cts_api=>ty_transport_obj_tt.
+    DATA lv_obj_name  TYPE tadir-obj_name.
+    DATA lt_date      TYPE zif_abapgit_cts_api=>ty_date_range.
+    DATA ls_date      LIKE LINE OF lt_date.
+    DATA lt_limu_skip TYPE zif_abapgit_cts_api=>ty_skip_limu_types_tt.
+    DATA ls_limu_skip LIKE LINE OF lt_limu_skip.
+    DATA lt_created_on TYPE zif_abapgit_cts_api=>ty_transport_creation_dates_tt.
+    DATA ls_created_on LIKE LINE OF lt_created_on.
     FIELD-SYMBOLS <ls_object> LIKE LINE OF lt_objects.
 
 * only look for transports that are created/changed in the last two years
     ls_date-sign = 'I'.
     ls_date-option = 'GE'.
-    ls_date-low = sy-datum - 730.
+    ls_date-low = sy-datum - zif_abapgit_flow_logic=>c_open_transport_days.
     INSERT ls_date INTO TABLE lt_date.
 
-    lt_trkorr = zcl_abapgit_factory=>get_cts_api( )->list_open_requests( it_date = lt_date ).
+    lt_trkorr = zcl_abapgit_factory=>get_cts_api( )->list_open_requests( lt_date ).
+    lt_created_on = zcl_abapgit_factory=>get_cts_api( )->read_creation_dates( lt_trkorr ).
 
     LOOP AT lt_trkorr INTO lv_trkorr.
       ls_result-trkorr = lv_trkorr.
       ls_result-title  = zcl_abapgit_factory=>get_cts_api( )->read_description( lv_trkorr ).
+      READ TABLE lt_created_on INTO ls_created_on WITH TABLE KEY trkorr = lv_trkorr.
+      IF sy-subrc = 0.
+        ls_result-created_on = ls_created_on-created_on.
+      ELSE.
+        CLEAR ls_result-created_on.
+      ENDIF.
+      ls_result-changed_at = get_latest_task_timestamp( lv_trkorr ).
 
-      lt_objects = zcl_abapgit_factory=>get_cts_api( )->list_r3tr_by_request( lv_trkorr ).
-      LOOP AT lt_objects ASSIGNING <ls_object>.
+* LIMU skipped here:
+" SOTT = Concept (Online Text Repository) - Short Texts for packages are not serialized anyhow
+      CLEAR ls_limu_skip.
+      ls_limu_skip-sign = 'I'.
+      ls_limu_skip-option = 'EQ'.
+      ls_limu_skip-low = 'SOTT'.
+      INSERT ls_limu_skip INTO TABLE lt_limu_skip.
+      lt_objects = zcl_abapgit_factory=>get_cts_api( )->list_r3tr_by_request(
+        iv_request         = lv_trkorr
+        it_skip_limu_types = lt_limu_skip ).
+
+* R3TR can be skipped here
+      LOOP AT lt_objects ASSIGNING <ls_object>
+          WHERE object <> 'CINS'
+          AND object <> 'NOTE'.
         ls_result-object   = <ls_object>-object.
         ls_result-obj_name = <ls_object>-obj_name.
 
@@ -551,10 +634,63 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD get_latest_task_timestamp.
+
+    DATA lt_tasks    TYPE zif_abapgit_cts_api=>ty_request_and_tasks_tt.
+    DATA ls_task     LIKE LINE OF lt_tasks.
+    DATA lv_max_date TYPE d.
+    DATA lv_max_time TYPE t.
+
+    TRY.
+        lt_tasks = zcl_abapgit_factory=>get_cts_api( )->read_request_and_tasks( iv_trkorr ).
+
+        LOOP AT lt_tasks INTO ls_task.
+          IF ls_task-as4date > lv_max_date
+              OR ( ls_task-as4date = lv_max_date AND ls_task-as4time > lv_max_time ).
+            lv_max_date = ls_task-as4date.
+            lv_max_time = ls_task-as4time.
+          ENDIF.
+        ENDLOOP.
+
+        IF lv_max_date IS NOT INITIAL.
+          CONVERT DATE lv_max_date TIME lv_max_time INTO TIME STAMP rv_changed_at TIME ZONE sy-zonlo.
+        ELSE.
+          GET TIME STAMP FIELD rv_changed_at.
+        ENDIF.
+      CATCH zcx_abapgit_exception.
+        GET TIME STAMP FIELD rv_changed_at.
+    ENDTRY.
+
+  ENDMETHOD.
+
+
+  METHOD find_github_username.
+
+    DATA li_repo_online TYPE REF TO zif_abapgit_repo_online.
+    DATA li_exit        TYPE REF TO zif_abapgit_flow_exit.
+
+    READ TABLE it_repos INTO li_repo_online INDEX 1.
+    IF sy-subrc = 0.
+      TRY.
+          rv_username = zcl_abapgit_login_manager=>get_username( li_repo_online->get_url( ) ).
+        CATCH zcx_abapgit_exception ##NO_HANDLER.
+      ENDTRY.
+    ENDIF.
+
+    TRY.
+        li_exit = zcl_abapgit_flow_exit=>get_instance( ).
+        li_exit->change_github_username( CHANGING cv_username = rv_username ).
+      CATCH zcx_abapgit_exception ##NO_HANDLER.
+    ENDTRY.
+
+  ENDMETHOD.
+
+
   METHOD find_prs.
 
     DATA lt_pulls TYPE zif_abapgit_pr_enum_provider=>ty_pull_requests.
     DATA ls_pull LIKE LINE OF lt_pulls.
+    DATA lv_index TYPE i.
 
     FIELD-SYMBOLS <ls_branch> LIKE LINE OF ct_features.
 
@@ -567,95 +703,29 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
     lt_pulls = zcl_abapgit_pr_enumerator=>new( iv_url )->get_pulls( ).
 
     LOOP AT ct_features ASSIGNING <ls_branch>.
+      lv_index = sy-tabix.
+
       READ TABLE lt_pulls INTO ls_pull WITH KEY head_branch = <ls_branch>-branch-display_name.
-      IF sy-subrc = 0.
-        " remove markdown formatting,
-        REPLACE ALL OCCURRENCES OF '`' IN ls_pull-title WITH ''.
-
-        <ls_branch>-pr-title = |{ ls_pull-title } #{ ls_pull-number }|.
-        <ls_branch>-pr-url = ls_pull-html_url.
-        <ls_branch>-pr-number = ls_pull-number.
-        <ls_branch>-pr-draft = ls_pull-draft.
+      IF sy-subrc <> 0.
+        CONTINUE.
       ENDIF.
-    ENDLOOP.
 
-  ENDMETHOD.
-
-
-  METHOD find_up_to_date.
-
-    DATA ls_branch  LIKE LINE OF it_branches.
-    DATA lt_commits TYPE zif_abapgit_definitions=>ty_objects_tt.
-    DATA ls_main    LIKE LINE OF it_branches.
-    DATA lv_current TYPE zif_abapgit_git_definitions=>ty_sha1.
-    DATA lt_sha1    TYPE zif_abapgit_git_definitions=>ty_sha1_tt.
-    DATA lo_visit   TYPE REF TO lcl_sha1_stack.
-    DATA ls_raw     TYPE zcl_abapgit_git_pack=>ty_commit.
-
-    DATA lt_main_reachable TYPE HASHED TABLE OF zif_abapgit_git_definitions=>ty_sha1 WITH UNIQUE KEY table_line.
-
-    FIELD-SYMBOLS <ls_branch> LIKE LINE OF ct_features.
-    FIELD-SYMBOLS <ls_commit> LIKE LINE OF lt_commits.
-
-
-    IF lines( it_branches ) = 1.
-      " only main branch
-      RETURN.
-    ENDIF.
-
-    READ TABLE it_branches INTO ls_main WITH KEY display_name = zif_abapgit_flow_logic=>c_main.
-    ASSERT sy-subrc = 0.
-
-    LOOP AT it_branches INTO ls_branch WHERE is_head = abap_false.
-      APPEND ls_branch-sha1 TO lt_sha1.
-    ENDLOOP.
-
-    lt_commits = zcl_abapgit_git_factory=>get_v2_porcelain( )->commits_last_year(
-      iv_url  = iv_url
-      it_sha1 = lt_sha1 ).
-
-    CREATE OBJECT lo_visit.
-    lo_visit->clear( )->push( ls_main-sha1 ).
-    WHILE lo_visit->size( ) > 0.
-      lv_current = lo_visit->pop( ).
-      INSERT lv_current INTO TABLE lt_main_reachable.
-      READ TABLE lt_commits ASSIGNING <ls_commit> WITH TABLE KEY sha COMPONENTS sha1 = lv_current.
+      READ TABLE ls_pull-labels WITH KEY table_line = 'no-merge' TRANSPORTING NO FIELDS.
       IF sy-subrc = 0.
-        ls_raw = zcl_abapgit_git_pack=>decode_commit( <ls_commit>-data ).
-        lo_visit->push( ls_raw-parent ).
-        IF ls_raw-parent2 IS NOT INITIAL.
-          lo_visit->push( ls_raw-parent2 ).
-        ENDIF.
+        DELETE ct_features INDEX lv_index.
+        CONTINUE.
       ENDIF.
-    ENDWHILE.
 
-    LOOP AT ct_features ASSIGNING <ls_branch>.
-      <ls_branch>-branch-up_to_date = abap_undefined.
-      lo_visit->clear( )->push( <ls_branch>-branch-sha1 ).
+      <ls_branch>-pr-title_raw = ls_pull-title.
 
-      WHILE lo_visit->size( ) > 0.
-        lv_current = lo_visit->pop( ).
-        IF lv_current = ls_main-sha1.
-          <ls_branch>-branch-up_to_date = abap_true.
-          EXIT.
-        ENDIF.
+      " remove markdown formatting,
+      REPLACE ALL OCCURRENCES OF '`' IN ls_pull-title WITH ''.
 
-        READ TABLE lt_main_reachable WITH KEY table_line = lv_current TRANSPORTING NO FIELDS.
-        IF sy-subrc = 0.
-          <ls_branch>-branch-up_to_date = abap_false.
-          EXIT.
-        ENDIF.
-
-        READ TABLE lt_commits ASSIGNING <ls_commit> WITH TABLE KEY sha COMPONENTS sha1 = lv_current.
-        IF sy-subrc = 0.
-          ls_raw = zcl_abapgit_git_pack=>decode_commit( <ls_commit>-data ).
-          lo_visit->push( ls_raw-parent ).
-          IF ls_raw-parent2 IS NOT INITIAL.
-            lo_visit->push( ls_raw-parent2 ).
-          ENDIF.
-        ENDIF.
-      ENDWHILE.
-
+      <ls_branch>-pr-title = |{ ls_pull-title } #{ ls_pull-number }|.
+      <ls_branch>-pr-url = ls_pull-html_url.
+      <ls_branch>-pr-number = ls_pull-number.
+      <ls_branch>-pr-draft = ls_pull-draft.
+      <ls_branch>-pr-author = ls_pull-user.
     ENDLOOP.
 
   ENDMETHOD.
@@ -663,24 +733,34 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
 
   METHOD get.
 
-    DATA lt_branches            TYPE zif_abapgit_git_definitions=>ty_git_branch_list_tt.
-    DATA ls_branch              LIKE LINE OF lt_branches.
-    DATA ls_result              LIKE LINE OF rs_information-features.
-    DATA li_repo_online         TYPE REF TO zif_abapgit_repo_online.
-    DATA lt_features            LIKE rs_information-features.
-    DATA lt_all_transports      TYPE ty_transports_tt.
+    DATA lt_branches TYPE zif_abapgit_git_definitions=>ty_git_branch_list_tt.
+    DATA ls_branch LIKE LINE OF lt_branches.
+    DATA ls_result LIKE LINE OF rs_information-features.
+    DATA li_repo_online TYPE REF TO zif_abapgit_repo_online.
+    DATA lt_features LIKE rs_information-features.
+    DATA lt_all_transports TYPE ty_transports_tt.
     DATA lt_relevant_transports TYPE ty_trkorr_tt.
-    DATA lt_repos               TYPE ty_repos_tt.
-    DATA lt_main_expanded       TYPE zif_abapgit_git_definitions=>ty_expanded_tt.
-    DATA lt_local               TYPE zif_abapgit_definitions=>ty_files_item_tt.
+    DATA lt_repos TYPE ty_repos_tt.
+    DATA lt_main_expanded TYPE zif_abapgit_git_definitions=>ty_expanded_tt.
+    DATA lt_local TYPE zif_abapgit_flow_logic=>ty_local_files.
+    DATA lt_real_transports LIKE lt_all_transports.
 
-    FIELD-SYMBOLS <ls_feature>   LIKE LINE OF lt_features.
+    FIELD-SYMBOLS <ls_feature> LIKE LINE OF lt_features.
     FIELD-SYMBOLS <ls_path_name> LIKE LINE OF <ls_feature>-changed_files.
 
     lt_all_transports = find_open_transports( ).
+    lt_real_transports = lt_all_transports.
 
 * list branches on favorite + flow enabled + transported repos
     lt_repos = list_repos( ).
+    rs_information-enabled_repositories = lines( lt_repos ).
+    rs_information-github_username = find_github_username( lt_repos ).
+
+* Repository instances may contain stale snapshots when Flow is first opened
+    LOOP AT lt_repos INTO li_repo_online.
+      li_repo_online->zif_abapgit_repo~refresh( ).
+    ENDLOOP.
+
     LOOP AT lt_repos INTO li_repo_online.
 
       lt_branches = zcl_abapgit_git_factory=>get_v2_porcelain( )->list_branches(
@@ -697,7 +777,9 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
 
       zcl_abapgit_flow_git=>find_changes_in_git(
         EXPORTING
-          ii_repo_online   = li_repo_online
+          iv_url           = li_repo_online->get_url( )
+          io_dot           = li_repo_online->zif_abapgit_repo~get_dot_abapgit( )
+          iv_package       = li_repo_online->zif_abapgit_repo~get_package( )
           it_branches      = lt_branches
         IMPORTING
           et_main_expanded = lt_main_expanded
@@ -735,15 +817,6 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
         CHANGING
           ct_features = lt_features ).
 
-*********************
-
-      find_up_to_date(
-        EXPORTING
-          iv_url      = li_repo_online->get_url( )
-          it_branches = lt_branches
-        CHANGING
-          ct_features = lt_features ).
-
       LOOP AT lt_features ASSIGNING <ls_feature>.
         <ls_feature>-full_match = abap_true.
         LOOP AT <ls_feature>-changed_files ASSIGNING <ls_path_name>.
@@ -751,6 +824,10 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
             <ls_feature>-full_match = abap_false.
           ENDIF.
         ENDLOOP.
+
+        IF <ls_feature>-transport-trkorr IS NOT INITIAL.
+          <ls_feature>-transport-users = read_transport_users( <ls_feature>-transport-trkorr ).
+        ENDIF.
       ENDLOOP.
 
       INSERT LINES OF lt_features INTO TABLE rs_information-features.
@@ -758,11 +835,26 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
 
     errors_from_transports(
       EXPORTING
-        it_all_transports  = lt_all_transports
+        it_all_transports  = lt_real_transports
       CHANGING
         cs_information     = rs_information ).
 
-    SORT rs_information-features BY full_match transport-trkorr DESCENDING.
+  ENDMETHOD.
+
+
+  METHOD get_involved_users.
+
+    FIELD-SYMBOLS <ls_feature> LIKE LINE OF is_information-features.
+
+    DATA lv_user TYPE syuname.
+
+    LOOP AT is_information-features ASSIGNING <ls_feature>.
+      LOOP AT <ls_feature>-transport-users INTO lv_user.
+        INSERT lv_user INTO TABLE rt_users.
+      ENDLOOP.
+    ENDLOOP.
+
+    DELETE rt_users WHERE table_line IS INITIAL.
 
   ENDMETHOD.
 
@@ -793,16 +885,90 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD update_all_branches.
+
+    DATA ls_feature      LIKE LINE OF it_features.
+    DATA li_repo_online  TYPE REF TO zif_abapgit_repo_online.
+    DATA lo_github       TYPE REF TO zcl_abapgit_pr_enum_github.
+    DATA lv_previous_key TYPE zif_abapgit_persistence=>ty_value.
+    DATA lv_url          TYPE string.
+    DATA lv_host         TYPE string.
+    DATA lv_ghe_host     TYPE string.
+    DATA lv_user         TYPE string.
+    DATA lv_repo         TYPE string.
+
+    LOOP AT it_features INTO ls_feature.
+      IF ls_feature-branch-up_to_date <> abap_false.
+        CONTINUE.
+      ENDIF.
+      IF ls_feature-pr-number IS INITIAL.
+        rs_result-skipped = rs_result-skipped + 1.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_previous_key <> ls_feature-repo-key.
+        li_repo_online ?= zcl_abapgit_repo_srv=>get_instance( )->get( ls_feature-repo-key ).
+        lv_url = li_repo_online->get_url( ).
+
+        " github.com or GitHub Enterprise Cloud
+        FIND FIRST OCCURRENCE OF REGEX '([^\/]+\.ghe\.com|github\.com)\/([^\/]+)\/([^\/]+)'
+          IN lv_url
+          SUBMATCHES lv_host lv_user lv_repo ##REGEX_POSIX.
+        IF sy-subrc <> 0.
+          rs_result-skipped = rs_result-skipped + 1.
+          CONTINUE.
+        ENDIF.
+        lv_repo = replace(
+          val = lv_repo
+          regex = '\.git$'
+          with = '' ) ##REGEX_POSIX.
+        CLEAR lv_ghe_host.
+        IF lv_host <> 'github.com'.
+          lv_ghe_host = lv_host.
+        ENDIF.
+
+        CREATE OBJECT lo_github
+          EXPORTING
+            iv_user_and_repo = |{ lv_user }/{ lv_repo }|
+            ii_http_agent    = zcl_abapgit_http_agent=>create( )
+            iv_ghe_host      = lv_ghe_host.
+        lv_previous_key = ls_feature-repo-key.
+      ENDIF.
+
+      TRY.
+          lo_github->update_pull_request_branch(
+            iv_pull_number       = ls_feature-pr-number
+            iv_expected_head_sha = ls_feature-branch-sha1 ).
+          rs_result-updated = rs_result-updated + 1.
+        CATCH zcx_abapgit_exception.
+          rs_result-errors = rs_result-errors + 1.
+      ENDTRY.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD read_transport_users.
+
+    DATA lt_tasks TYPE zif_abapgit_cts_api=>ty_request_and_tasks_tt.
+    DATA ls_task  LIKE LINE OF lt_tasks.
+
+    lt_tasks = zcl_abapgit_factory=>get_cts_api( )->read_request_and_tasks( iv_trkorr ).
+    LOOP AT lt_tasks INTO ls_task.
+      INSERT ls_task-as4user INTO TABLE rt_users.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
   METHOD relevant_transports_via_devc.
 
-    DATA ls_trkorr   LIKE LINE OF it_transports.
     DATA lt_packages TYPE zif_abapgit_sap_package=>ty_devclass_tt.
     DATA lv_found    TYPE abap_bool.
-    DATA lv_package  LIKE LINE OF lt_packages.
     DATA lt_trkorr   TYPE ty_transports_tt.
 
-    FIELD-SYMBOLS <ls_transport> LIKE LINE OF it_transports.
-
+    FIELD-SYMBOLS <ls_trkorr>  LIKE LINE OF it_transports.
+    FIELD-SYMBOLS <lv_package> LIKE LINE OF lt_packages.
 
     lt_trkorr = it_transports.
     SORT lt_trkorr BY trkorr.
@@ -811,11 +977,11 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
     lt_packages = zcl_abapgit_factory=>get_sap_package( ii_repo->get_package( ) )->list_subpackages( ).
     INSERT ii_repo->get_package( ) INTO TABLE lt_packages.
 
-    LOOP AT lt_trkorr INTO ls_trkorr.
+    LOOP AT lt_trkorr ASSIGNING <ls_trkorr>.
       lv_found = abap_false.
 
-      LOOP AT lt_packages INTO lv_package.
-        READ TABLE it_transports ASSIGNING <ls_transport> WITH KEY trkorr = ls_trkorr-trkorr devclass = lv_package.
+      LOOP AT lt_packages ASSIGNING <lv_package>.
+        READ TABLE it_transports TRANSPORTING NO FIELDS WITH KEY trkorr = <ls_trkorr>-trkorr devclass = <lv_package>.
         IF sy-subrc = 0.
           lv_found = abap_true.
           EXIT.
@@ -826,7 +992,7 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
       ENDIF.
 
       IF lv_found = abap_true.
-        INSERT ls_trkorr-trkorr INTO TABLE rt_transports.
+        INSERT <ls_trkorr>-trkorr INTO TABLE rt_transports.
       ENDIF.
     ENDLOOP.
 
@@ -894,6 +1060,8 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
         IF sy-subrc = 0.
           <ls_feature>-transport-trkorr = <ls_transport>-trkorr.
           <ls_feature>-transport-title = <ls_transport>-title.
+          <ls_feature>-transport-created_on = <ls_transport>-created_on.
+          <ls_feature>-transport-changed_at = <ls_transport>-changed_at.
 
           add_objects_and_files_from_tr(
             EXPORTING
@@ -935,6 +1103,8 @@ CLASS ZCL_ABAPGIT_FLOW_LOGIC IMPLEMENTATION.
       ls_result-repo = build_repo_data( ii_repo ).
       ls_result-transport-trkorr = <ls_transport>-trkorr.
       ls_result-transport-title = <ls_transport>-title.
+      ls_result-transport-created_on = <ls_transport>-created_on.
+      ls_result-transport-changed_at = <ls_transport>-changed_at.
 
       add_objects_and_files_from_tr(
         EXPORTING

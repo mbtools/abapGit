@@ -12,6 +12,7 @@ CLASS zcl_abapgit_object_tabl DEFINITION
     "! get additional data like table authorization group
     "! @parameter iv_tabname | name of the table
     METHODS read_extras IMPORTING iv_tabname            TYPE ddobjname
+                                  is_dd02v              TYPE dd02v OPTIONAL
                         RETURNING VALUE(rs_tabl_extras) TYPE zif_abapgit_object_tabl=>ty_tabl_extras
                         RAISING   zcx_abapgit_exception.
 
@@ -77,16 +78,11 @@ CLASS zcl_abapgit_object_tabl DEFINITION
         !cs_internal TYPE zif_abapgit_object_tabl=>ty_internal
       RAISING
         zcx_abapgit_exception .
-    METHODS is_db_table_category
-      IMPORTING
-        !iv_tabclass               TYPE dd02l-tabclass
-      RETURNING
-        VALUE(rv_is_db_table_type) TYPE dd02l-tabclass .
 ENDCLASS.
 
 
 
-CLASS ZCL_ABAPGIT_OBJECT_TABL IMPLEMENTATION.
+CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
 
 
   METHOD clear_dd03p_fields.
@@ -438,16 +434,6 @@ CLASS ZCL_ABAPGIT_OBJECT_TABL IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD is_db_table_category.
-
-    " values from domain TABCLASS
-    rv_is_db_table_type = boolc( iv_tabclass = 'TRANSP'
-                              OR iv_tabclass = 'CLUSTER'
-                              OR iv_tabclass = 'POOL' ).
-
-  ENDMETHOD.
-
-
   METHOD is_idoc_segment.
 
     DATA lv_segment_type TYPE edilsegtyp.
@@ -467,7 +453,11 @@ CLASS ZCL_ABAPGIT_OBJECT_TABL IMPLEMENTATION.
 
     SELECT SINGLE * FROM tddat INTO rs_tabl_extras-tddat WHERE tabname = iv_tabname.
 
-    rs_tabl_extras-abap_language_version = get_abap_language_version( ).
+    IF is_dd02v IS SUPPLIED.
+      rs_tabl_extras-abap_language_version = get_abap_language_version( is_dd02v ).
+    ELSE.
+      rs_tabl_extras-abap_language_version = get_abap_language_version( ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -536,12 +526,9 @@ CLASS ZCL_ABAPGIT_OBJECT_TABL IMPLEMENTATION.
   METHOD serialize_texts.
 
     DATA: lv_name            TYPE ddobjname,
-          lv_index           TYPE i,
-          ls_dd02v           TYPE dd02v,
           lt_language_filter TYPE zif_abapgit_environment=>ty_system_language_filter.
 
-    FIELD-SYMBOLS: <lv_lang>      LIKE LINE OF cs_internal-i18n_langs,
-                   <ls_dd02_text> LIKE LINE OF cs_internal-dd02_texts.
+    FIELD-SYMBOLS <ls_dd02_text> LIKE LINE OF cs_internal-dd02_texts.
 
     IF mo_i18n_params->ms_params-main_language_only = abap_true.
       RETURN.
@@ -552,35 +539,19 @@ CLASS ZCL_ABAPGIT_OBJECT_TABL IMPLEMENTATION.
     " Collect additional languages, skip main lang - it was serialized already
     lt_language_filter = mo_i18n_params->build_language_filter( ).
 
-    SELECT DISTINCT ddlanguage AS langu INTO TABLE cs_internal-i18n_langs
-      FROM dd02v
+    SELECT ddlanguage ddtext
+      FROM dd02t
+      INTO TABLE cs_internal-dd02_texts
       WHERE tabname = lv_name
       AND ddlanguage IN lt_language_filter
       AND ddlanguage <> mv_language
-      ORDER BY langu.                                     "#EC CI_SUBRC
+      AND as4local = 'A'
+      AND as4vers = '0000'
+      ORDER BY PRIMARY KEY.                               "#EC CI_SUBRC
 
-    LOOP AT cs_internal-i18n_langs ASSIGNING <lv_lang>.
-      lv_index = sy-tabix.
-      CALL FUNCTION 'DDIF_TABL_GET'
-        EXPORTING
-          name          = lv_name
-          langu         = <lv_lang>
-        IMPORTING
-          dd02v_wa      = ls_dd02v
-        EXCEPTIONS
-          illegal_input = 1
-          OTHERS        = 2.
-      IF sy-subrc <> 0 OR ls_dd02v-ddlanguage IS INITIAL.
-        DELETE cs_internal-i18n_langs INDEX lv_index. " Don't save this lang
-        CONTINUE.
-      ENDIF.
-
-      APPEND INITIAL LINE TO cs_internal-dd02_texts ASSIGNING <ls_dd02_text>.
-      MOVE-CORRESPONDING ls_dd02v TO <ls_dd02_text>.
+    LOOP AT cs_internal-dd02_texts ASSIGNING <ls_dd02_text>.
+      APPEND <ls_dd02_text>-ddlanguage TO cs_internal-i18n_langs.
     ENDLOOP.
-
-    SORT cs_internal-i18n_langs ASCENDING.
-    SORT cs_internal-dd02_texts BY ddlanguage ASCENDING.
 
   ENDMETHOD.
 
@@ -657,14 +628,7 @@ CLASS ZCL_ABAPGIT_OBJECT_TABL IMPLEMENTATION.
 
   METHOD zif_abapgit_object~delete.
 
-    DATA: lv_objname TYPE rsedd0-ddobjname,
-          lv_no_ask  TYPE abap_bool,
-          lv_subrc   TYPE sy-subrc,
-          BEGIN OF ls_dd02l,
-            tabname  TYPE dd02l-tabname,
-            tabclass TYPE dd02l-tabclass,
-            sqltab   TYPE dd02l-sqltab,
-          END OF ls_dd02l.
+    DATA: lv_objname TYPE rsedd0-ddobjname.
 
     IF zif_abapgit_object~exists( ) = abap_false.
       " Proxies e.g. delete on its own, nothing todo here then.
@@ -675,36 +639,9 @@ CLASS ZCL_ABAPGIT_OBJECT_TABL IMPLEMENTATION.
 
     IF delete_idoc_segment( ) = abap_false.
 
-      lv_no_ask = abap_true.
-      SELECT SINGLE tabname tabclass sqltab FROM dd02l
-        INTO CORRESPONDING FIELDS OF ls_dd02l
-        WHERE tabname = ms_item-obj_name
-        AND as4local = 'A'
-        AND as4vers = '0000'.
-      IF sy-subrc = 0 AND is_db_table_category( ls_dd02l-tabclass ) = abap_true.
-
-        CALL FUNCTION 'DD_EXISTS_DATA'
-          EXPORTING
-            reftab          = ls_dd02l-sqltab
-            tabclass        = ls_dd02l-tabclass
-            tabname         = ls_dd02l-tabname
-          IMPORTING
-            subrc           = lv_subrc
-          EXCEPTIONS
-            missing_reftab  = 1
-            sql_error       = 2
-            buffer_overflow = 3
-            unknown_error   = 4
-            OTHERS          = 5.
-
-        IF sy-subrc = 0 AND lv_subrc = 0.
-          lv_no_ask = abap_false.
-        ENDIF.
-
-      ENDIF.
-
+      " User has already confirmed deletion of tables with data in deserialize_checks
       delete_ddic( iv_objtype = 'T'
-                   iv_no_ask  = lv_no_ask ).
+                   iv_no_ask  = abap_true ).
 
       delete_longtexts( c_longtext_id_tabl ).
 
@@ -837,7 +774,11 @@ CLASS ZCL_ABAPGIT_OBJECT_TABL IMPLEMENTATION.
       EXCEPTIONS
         not_found = 1
         OTHERS    = 2.
-    IF sy-subrc <> 0.
+    IF sy-subrc = 0 AND ls_x030l-tabtype = 'E'.
+      " then its a data element
+      rv_bool = abap_false.
+      RETURN.
+    ELSEIF sy-subrc <> 0.
       " Check for new, inactive, or modified versions that might not be in nametab
       SELECT SINGLE tabname FROM dd02l INTO lv_tabname
         WHERE tabname = lv_tabname.                     "#EC CI_NOORDER
@@ -1051,7 +992,9 @@ CLASS ZCL_ABAPGIT_OBJECT_TABL IMPLEMENTATION.
 
     serialize_idoc_segment( CHANGING cs_internal = ls_internal ).
 
-    ls_internal-extras = read_extras( lv_name ).
+    ls_internal-extras = read_extras(
+      iv_tabname = lv_name
+      is_dd02v   = ls_internal-dd02v ).
 
     lcl_tabl_xml=>add(
       io_xml      = io_xml

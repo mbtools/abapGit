@@ -4,11 +4,10 @@ CLASS zcl_abapgit_xml_output DEFINITION LOCAL FRIENDS ltcl_xml_output.
 CLASS ltcl_xml_output DEFINITION FOR TESTING DURATION SHORT RISK LEVEL HARMLESS.
 
   PUBLIC SECTION.
-    METHODS:
-      render_xml_string FOR TESTING
-        RAISING zcx_abapgit_exception,
-      add_simple_object FOR TESTING
-        RAISING zcx_abapgit_exception.
+    METHODS render_xml_string FOR TESTING RAISING zcx_abapgit_exception.
+    METHODS add_simple_object FOR TESTING RAISING zcx_abapgit_exception.
+    METHODS long_numc FOR TESTING RAISING zcx_abapgit_exception.
+    METHODS invalid_transformation FOR TESTING RAISING zcx_abapgit_exception.
 
     TYPES: BEGIN OF ty_old,
              foo TYPE i,
@@ -31,7 +30,7 @@ CLASS ltcl_xml_output IMPLEMENTATION.
 
     CREATE OBJECT lo_output.
     lo_output->zif_abapgit_xml_output~add( iv_name = 'DATA'
-                    ig_data = ls_input ).
+                                           ig_data = ls_input ).
 
     li_xml_element = lo_output->mi_xml_doc->find_from_name( 'FOO' ).
     lv_value = li_xml_element->get_value( ).
@@ -81,7 +80,7 @@ CLASS ltcl_xml_output IMPLEMENTATION.
       encoding    = lv_encoding
       ignore_cerr = 'X' ).
 
-    lo_conv_out_string->write( data = lv_expected ).
+    lo_conv_out_string->write( lv_expected ).
 
     lv_xstring = lo_conv_out_string->get_buffer( ).
 
@@ -100,6 +99,54 @@ CLASS ltcl_xml_output IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = lv_xml
       exp = lv_expected ).
+
+  ENDMETHOD.
+
+  METHOD long_numc.
+
+    DATA: BEGIN OF ls_foo,
+            bar TYPE n LENGTH 255,
+          END OF ls_foo.
+
+    DATA lo_output TYPE REF TO zcl_abapgit_xml_output.
+    DATA lv_xml TYPE string.
+
+    " write a bad value into the NUMC field,
+    ls_foo = '0009'.
+
+    CREATE OBJECT lo_output.
+    lo_output->zif_abapgit_xml_output~add(
+      iv_name = 'DATA'
+      ig_data = ls_foo ).
+
+    lv_xml = lo_output->zif_abapgit_xml_output~render( ).
+
+    cl_abap_unit_assert=>assert_char_cp(
+      act = lv_xml
+      exp = '*>0009<*' ).
+
+  ENDMETHOD.
+
+  METHOD invalid_transformation.
+
+    CONSTANTS lc_raw TYPE x LENGTH 10 VALUE '12A456789012345C'.
+    DATA lv_amount TYPE p LENGTH 8 DECIMALS 2.
+    FIELD-SYMBOLS <lv_raw> TYPE x.
+
+    DATA lo_output TYPE REF TO zcl_abapgit_xml_output.
+
+    "Corrupt the packed-number bytes: Nibble 'A' is not a valid BCD digit
+    ASSIGN lv_amount TO <lv_raw> CASTING.
+    <lv_raw> = lc_raw.
+
+    TRY.
+        CREATE OBJECT lo_output.
+        lo_output->zif_abapgit_xml_output~add(
+          iv_name = 'DATA'
+          ig_data = lv_amount ).
+        cl_abap_unit_assert=>fail( 'Expect transformation error' ).
+      CATCH zcx_abapgit_exception ##NO_HANDLER.
+    ENDTRY.
 
   ENDMETHOD.
 

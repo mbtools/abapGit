@@ -2,8 +2,20 @@ CLASS zcl_abapgit_object_doma DEFINITION PUBLIC INHERITING FROM zcl_abapgit_obje
 
   PUBLIC SECTION.
     INTERFACES zif_abapgit_object.
+
+    METHODS constructor
+      IMPORTING
+        is_item        TYPE zif_abapgit_definitions=>ty_item
+        iv_language    TYPE spras
+        io_files       TYPE REF TO zcl_abapgit_objects_files OPTIONAL
+        io_i18n_params TYPE REF TO zcl_abapgit_i18n_params OPTIONAL
+      RAISING
+        zcx_abapgit_exception.
+
   PROTECTED SECTION.
   PRIVATE SECTION.
+
+    DATA mv_aff_enabled TYPE abap_bool.
 
     TYPES:
       BEGIN OF ty_dd01_text,
@@ -104,10 +116,24 @@ CLASS zcl_abapgit_object_doma IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD constructor.
+
+
+    super->constructor(
+      is_item        = is_item
+      iv_language    = iv_language
+      io_files       = io_files
+      io_i18n_params = io_i18n_params ).
+
+    mv_aff_enabled = zcl_abapgit_aff_factory=>get_registry( )->is_supported_object_type( 'DOMA' ).
+
+  ENDMETHOD.
+
+
   METHOD deserialize_texts.
 
     DATA: lv_name       TYPE ddobjname,
-          lv_valpos     TYPE valpos,
+          lv_valpos     TYPE dd07v-valpos,
           ls_dd01v_tmp  TYPE dd01v,
           lt_dd07v_tmp  TYPE TABLE OF dd07v,
           lt_i18n_langs TYPE TABLE OF langu,
@@ -198,6 +224,9 @@ CLASS zcl_abapgit_object_doma IMPLEMENTATION.
       WHEN zif_abapgit_object=>gc_step_id-late.
         cv_done = check_exit( cv_exit ).
 
+      WHEN zif_abapgit_object=>gc_step_id-lxe.
+        cv_done = abap_true.
+
       WHEN OTHERS.
         ASSERT 0 = 1.
     ENDCASE.
@@ -207,18 +236,27 @@ CLASS zcl_abapgit_object_doma IMPLEMENTATION.
 
   METHOD serialize_texts.
 
+    TYPES:
+      BEGIN OF ty_dd07t,
+        valpos     TYPE dd07t-valpos,
+        ddlanguage TYPE dd07t-ddlanguage,
+        ddtext     TYPE dd07t-ddtext,
+        domval_ld  TYPE dd07t-domval_ld,
+        domval_hd  TYPE dd07t-domval_hd,
+      END OF ty_dd07t.
+
     DATA: lv_name            TYPE ddobjname,
-          lv_index           TYPE i,
-          ls_dd01v           TYPE dd01v,
-          lt_dd07v           TYPE TABLE OF dd07v,
+          lt_dd01t           TYPE ty_dd01_texts,
+          lt_dd07t           TYPE STANDARD TABLE OF ty_dd07t WITH DEFAULT KEY,
           lt_i18n_langs      TYPE TABLE OF langu,
           lt_dd01_texts      TYPE ty_dd01_texts,
           lt_dd07_texts      TYPE ty_dd07_texts,
           lt_language_filter TYPE zif_abapgit_environment=>ty_system_language_filter.
 
     FIELD-SYMBOLS: <lv_lang>      LIKE LINE OF lt_i18n_langs,
-                   <ls_dd07v>     LIKE LINE OF lt_dd07v,
-                   <ls_dd07v_tmp> LIKE LINE OF lt_dd07v,
+                   <ls_dd01t>     LIKE LINE OF lt_dd01t,
+                   <ls_dd07t>     LIKE LINE OF lt_dd07t,
+                   <ls_dd07v>     LIKE LINE OF it_dd07v,
                    <ls_dd01_text> LIKE LINE OF lt_dd01_texts,
                    <ls_dd07_text> LIKE LINE OF lt_dd07_texts.
 
@@ -231,80 +269,80 @@ CLASS zcl_abapgit_object_doma IMPLEMENTATION.
     " Collect additional languages, skip main lang - it was serialized already
     lt_language_filter = mo_i18n_params->build_language_filter( ).
 
-    SELECT DISTINCT ddlanguage AS langu INTO TABLE lt_i18n_langs
-      FROM dd01v
+    SELECT ddlanguage ddtext
+      FROM dd01t
+      INTO TABLE lt_dd01t
       WHERE domname = lv_name
       AND ddlanguage IN lt_language_filter
       AND ddlanguage <> mv_language
-      ORDER BY langu.                                     "#EC CI_SUBRC
+      AND as4local = 'A'
+      AND as4vers = '0000'
+      ORDER BY PRIMARY KEY.                               "#EC CI_SUBRC
 
-    SELECT DISTINCT ddlanguage AS langu APPENDING TABLE lt_i18n_langs
-      FROM dd07v
-      WHERE domname = lv_name
-      AND ddlanguage IN lt_language_filter
-      AND ddlanguage <> mv_language
-      ORDER BY langu.                                     "#EC CI_SUBRC
+    LOOP AT lt_dd01t ASSIGNING <ls_dd01t>.
+      APPEND <ls_dd01t>-ddlanguage TO lt_i18n_langs.
+    ENDLOOP.
 
-    SORT lt_i18n_langs.
+    IF it_dd07v IS NOT INITIAL.
+      SELECT valpos ddlanguage ddtext domval_ld domval_hd
+        FROM dd07t
+        INTO TABLE lt_dd07t
+        WHERE domname = lv_name
+        AND ddlanguage IN lt_language_filter
+        AND ddlanguage <> mv_language
+        AND as4local = 'A'
+        AND as4vers = '0000'
+        ORDER BY PRIMARY KEY.             "#EC CI_SUBRC "#EC CI_GENBUFF
+
+      LOOP AT lt_dd07t ASSIGNING <ls_dd07t>.
+        READ TABLE it_dd07v WITH KEY valpos = <ls_dd07t>-valpos TRANSPORTING NO FIELDS.
+        IF sy-subrc = 0.
+          APPEND <ls_dd07t>-ddlanguage TO lt_i18n_langs.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+
+    SORT lt_i18n_langs ASCENDING.
     DELETE ADJACENT DUPLICATES FROM lt_i18n_langs.
+    SORT lt_dd01t BY ddlanguage ASCENDING.
+    SORT lt_dd07t BY ddlanguage ASCENDING valpos ASCENDING.
 
     LOOP AT lt_i18n_langs ASSIGNING <lv_lang>.
-      lv_index = sy-tabix.
-
-      CALL FUNCTION 'DDIF_DOMA_GET'
-        EXPORTING
-          name          = lv_name
-          langu         = <lv_lang>
-        IMPORTING
-          dd01v_wa      = ls_dd01v
-        TABLES
-          dd07v_tab     = lt_dd07v
-        EXCEPTIONS
-          illegal_input = 1
-          OTHERS        = 2.
-      IF sy-subrc <> 0.
-        DELETE lt_i18n_langs INDEX lv_index. " Don't save this lang
-        CONTINUE.
-      ENDIF.
-
-      IF ls_dd01v-ddlanguage IS INITIAL.
-        ls_dd01v-ddlanguage = <lv_lang>.
-      ENDIF.
-
       APPEND INITIAL LINE TO lt_dd01_texts ASSIGNING <ls_dd01_text>.
-      MOVE-CORRESPONDING ls_dd01v TO <ls_dd01_text>.
+      READ TABLE lt_dd01t ASSIGNING <ls_dd01t> WITH KEY ddlanguage = <lv_lang> BINARY SEARCH.
+      IF sy-subrc = 0.
+        <ls_dd01_text> = <ls_dd01t>.
+      ELSE.
+        <ls_dd01_text>-ddlanguage = <lv_lang>.
+      ENDIF.
 
       " Process main language entries and find corresponding translation
       LOOP AT it_dd07v ASSIGNING <ls_dd07v> WHERE NOT ddlanguage IS INITIAL.
         APPEND INITIAL LINE TO lt_dd07_texts ASSIGNING <ls_dd07_text>.
-        READ TABLE lt_dd07v ASSIGNING <ls_dd07v_tmp>
-          WITH KEY ddlanguage = <lv_lang> domvalue_l = <ls_dd07v>-domvalue_l domvalue_h = <ls_dd07v>-domvalue_h.
+        MOVE-CORRESPONDING <ls_dd07v> TO <ls_dd07_text>.
+        <ls_dd07_text>-ddlanguage = <lv_lang>.
+        READ TABLE lt_dd07t ASSIGNING <ls_dd07t>
+          WITH KEY ddlanguage = <lv_lang> valpos = <ls_dd07v>-valpos BINARY SEARCH.
         IF sy-subrc = 0.
-          MOVE-CORRESPONDING <ls_dd07v_tmp> TO <ls_dd07_text>.
+          <ls_dd07_text>-ddtext    = <ls_dd07t>-ddtext.
+          <ls_dd07_text>-domval_ld = <ls_dd07t>-domval_ld.
+          <ls_dd07_text>-domval_hd = <ls_dd07t>-domval_hd.
         ELSE.
-          " no translation -> keep entry but clear texts
-          MOVE-CORRESPONDING <ls_dd07v> TO <ls_dd07_text>.
-          <ls_dd07_text>-ddlanguage = <lv_lang>.
           CLEAR: <ls_dd07_text>-ddtext, <ls_dd07_text>-domval_ld, <ls_dd07_text>-domval_hd.
         ENDIF.
       ENDLOOP.
-
     ENDLOOP.
 
-    SORT lt_i18n_langs ASCENDING.
-    SORT lt_dd01_texts BY ddlanguage ASCENDING.
     SORT lt_dd07_texts BY valpos ASCENDING ddlanguage ASCENDING.
 
-    IF lines( lt_i18n_langs ) > 0.
-      ii_xml->add( iv_name = 'I18N_LANGS'
-                   ig_data = lt_i18n_langs ).
+    ii_xml->add( iv_name = 'I18N_LANGS'
+                 ig_data = lt_i18n_langs ).
 
-      ii_xml->add( iv_name = 'DD01_TEXTS'
-                   ig_data = lt_dd01_texts ).
+    ii_xml->add( iv_name = 'DD01_TEXTS'
+                 ig_data = lt_dd01_texts ).
 
-      ii_xml->add( iv_name = 'DD07_TEXTS'
-                   ig_data = lt_dd07_texts ).
-    ENDIF.
+    ii_xml->add( iv_name = 'DD07_TEXTS'
+                 ig_data = lt_dd07_texts ).
 
   ENDMETHOD.
 
@@ -345,14 +383,34 @@ CLASS zcl_abapgit_object_doma IMPLEMENTATION.
           lv_done  TYPE abap_bool,
           ls_dd01v TYPE dd01v,
           ls_extra TYPE ty_extra,
-          lt_dd07v TYPE TABLE OF dd07v.
+          lt_dd07v TYPE TABLE OF dd07v,
+          lv_json  TYPE xstring.
 
     FIELD-SYMBOLS <ls_dd07v> TYPE dd07v.
 
-    io_xml->read( EXPORTING iv_name = 'DD01V'
-                  CHANGING  cg_data = ls_dd01v ).
-    io_xml->read( EXPORTING iv_name = 'DD07V_TAB'
-                  CHANGING  cg_data = lt_dd07v ).
+    IF mv_aff_enabled = abap_true.
+      " AFF/JSON deserialization
+      TRY.
+          lv_json = mo_files->read_raw( 'json' ).
+        CATCH zcx_abapgit_exception.
+      ENDTRY.
+    ENDIF.
+
+    IF lv_json IS NOT INITIAL.
+      lcl_aff_metadata_handler=>deserialize(
+        EXPORTING
+          iv_json        = lv_json
+          iv_object_name = ms_item-obj_name
+        IMPORTING
+          es_dd01v       = ls_dd01v
+          et_dd07v       = lt_dd07v ).
+    ELSE.
+      " If JSON file not found, fall back to XML
+      io_xml->read( EXPORTING iv_name = 'DD01V'
+                    CHANGING  cg_data = ls_dd01v ).
+      io_xml->read( EXPORTING iv_name = 'DD07V_TAB'
+                    CHANGING  cg_data = lt_dd07v ).
+    ENDIF.
 
     handle_dependencies(
       EXPORTING
@@ -392,26 +450,32 @@ CLASS zcl_abapgit_object_doma IMPLEMENTATION.
       zcx_abapgit_exception=>raise_t100( ).
     ENDIF.
 
-    " Fields that are not part of dd01v
-    io_xml->read( EXPORTING iv_name = 'DD01L_EXTRA'
-                  CHANGING  cg_data = ls_extra ).
+    IF lv_json IS NOT INITIAL.
+      deserialize_longtexts_aff( c_longtext_id_doma ).
 
-    TRY.
-        set_abap_language_version( CHANGING cv_abap_language_version = ls_extra-abap_language_version ).
+      " Note: Translation handling for AFF format not yet implemented
+      " Translation files would be handled similar to INTF deserialization
+    ELSE.
+      io_xml->read( EXPORTING iv_name = 'DD01L_EXTRA'
+                    CHANGING  cg_data = ls_extra ).
 
-        UPDATE ('DD01L') SET abap_language_version = ls_extra-abap_language_version WHERE domname = lv_name.
-      CATCH cx_sy_dynamic_osql_semantics ##NO_HANDLER.
-    ENDTRY.
+      TRY.
+          set_abap_language_version( CHANGING cv_abap_language_version = ls_extra-abap_language_version ).
 
-    IF mo_i18n_params->is_lxe_applicable( ) = abap_false.
-      deserialize_texts(
-        ii_xml   = io_xml
-        is_dd01v = ls_dd01v
-        it_dd07v = lt_dd07v ).
+          UPDATE ('DD01L') SET abap_language_version = ls_extra-abap_language_version WHERE domname = lv_name.
+        CATCH cx_sy_dynamic_osql_semantics ##NO_HANDLER.
+      ENDTRY.
+
+      IF mo_i18n_params->is_lxe_applicable( ) = abap_false.
+        deserialize_texts(
+          ii_xml   = io_xml
+          is_dd01v = ls_dd01v
+          it_dd07v = lt_dd07v ).
+      ENDIF.
+
+      deserialize_longtexts( ii_xml         = io_xml
+                             iv_longtext_id = c_longtext_id_doma ).
     ENDIF.
-
-    deserialize_longtexts( ii_xml         = io_xml
-                           iv_longtext_id = c_longtext_id_doma ).
 
     zcl_abapgit_objects_activation=>add_item( ms_item ).
 
@@ -484,7 +548,8 @@ CLASS zcl_abapgit_object_doma IMPLEMENTATION.
           ls_dd01v   TYPE dd01v,
           ls_extra   TYPE ty_extra,
           lv_masklen TYPE c LENGTH 4,
-          lt_dd07v   TYPE TABLE OF dd07v.
+          lt_dd07v   TYPE TABLE OF dd07v,
+          lv_json    TYPE xstring.
 
     FIELD-SYMBOLS <ls_dd07v> TYPE dd07v.
     FIELD-SYMBOLS <lg_field> TYPE any.
@@ -542,24 +607,41 @@ CLASS zcl_abapgit_object_doma IMPLEMENTATION.
       CLEAR <ls_dd07v>-domname.
     ENDLOOP.
 
-    io_xml->add( iv_name = 'DD01V'
-                 ig_data = ls_dd01v ).
-    io_xml->add( iv_name = 'DD07V_TAB'
-                 ig_data = lt_dd07v ).
-
-    ls_extra-abap_language_version = get_abap_language_version( ).
-
-    io_xml->add( iv_name = 'DD01L_EXTRA'
-                 ig_data = ls_extra ).
-
-    IF mo_i18n_params->is_lxe_applicable( ) = abap_false.
-      serialize_texts(
-        ii_xml   = io_xml
+    IF mv_aff_enabled = abap_true.
+      " AFF/JSON serialization
+      lv_json = lcl_aff_metadata_handler=>serialize(
+        is_dd01v = ls_dd01v
         it_dd07v = lt_dd07v ).
-    ENDIF.
 
-    serialize_longtexts( ii_xml         = io_xml
-                         iv_longtext_id = c_longtext_id_doma ).
+      mo_files->add_raw(
+        iv_ext  = 'json'
+        iv_data = lv_json ).
+
+      serialize_longtexts_aff( iv_longtext_id = c_longtext_id_doma ).
+
+      " Note: Translation handling for AFF format not yet implemented
+      " Translation files would be handled similar to INTF serialization
+    ELSE.
+      " XML serialization (existing behavior)
+      io_xml->add( iv_name = 'DD01V'
+                   ig_data = ls_dd01v ).
+      io_xml->add( iv_name = 'DD07V_TAB'
+                   ig_data = lt_dd07v ).
+
+      ls_extra-abap_language_version = get_abap_language_version( ls_dd01v ).
+
+      io_xml->add( iv_name = 'DD01L_EXTRA'
+                   ig_data = ls_extra ).
+
+      IF mo_i18n_params->is_lxe_applicable( ) = abap_false.
+        serialize_texts(
+          ii_xml   = io_xml
+          it_dd07v = lt_dd07v ).
+      ENDIF.
+
+      serialize_longtexts( ii_xml         = io_xml
+                           iv_longtext_id = c_longtext_id_doma ).
+    ENDIF.
 
   ENDMETHOD.
 ENDCLASS.

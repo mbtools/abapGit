@@ -6,8 +6,6 @@ INTERFACE zif_abapgit_git_definitions
   TYPES:
     ty_type    TYPE c LENGTH 6 .
   TYPES:
-    ty_bitbyte TYPE c LENGTH 8 .
-  TYPES:
     ty_sha1    TYPE c LENGTH 40 .
   TYPES: ty_sha1_tt TYPE STANDARD TABLE OF ty_sha1 WITH DEFAULT KEY .
   TYPES:
@@ -66,11 +64,16 @@ INTERFACE zif_abapgit_git_definitions
       name  TYPE string,
       email TYPE string,
     END OF ty_git_user .
+* seconds since the unix epoch plus timezone indicator, eg '1740000000 +0000'
+  TYPES:
+    ty_unixtime TYPE c LENGTH 16 .
+* TIME is optional, if it is initial the current time is used when committing
   TYPES:
     BEGIN OF ty_comment,
       committer TYPE ty_git_user,
       author    TYPE ty_git_user,
       comment   TYPE string,
+      time      TYPE ty_unixtime,
     END OF ty_comment .
 
   TYPES:

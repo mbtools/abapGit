@@ -18,6 +18,15 @@ INTERFACE zif_abapgit_objects PUBLIC.
   TYPES:
     ty_types_tt TYPE SORTED TABLE OF tadir-object WITH UNIQUE KEY table_line.
   TYPES:
+    BEGIN OF ty_type_details,
+      obj_type         TYPE tadir-object,
+      description      TYPE string,
+      aff_supported    TYPE abap_bool,
+      aff_experimental TYPE abap_bool,
+    END OF ty_type_details.
+  TYPES:
+    ty_type_details_tt TYPE SORTED TABLE OF ty_type_details WITH UNIQUE KEY obj_type.
+  TYPES:
     ty_deserialization_step TYPE string.
   TYPES:
     ty_deserialization_step_tt TYPE STANDARD TABLE OF ty_deserialization_step WITH DEFAULT KEY.
@@ -36,15 +45,16 @@ INTERFACE zif_abapgit_objects PUBLIC.
   CONSTANTS:
     BEGIN OF c_deserialize_action,
       " also used to determine priority if object has multiple changes, so don't change order
-      no_support TYPE i VALUE -1,
-      none       TYPE i VALUE 0,
-      add        TYPE i VALUE 1,
-      update     TYPE i VALUE 2,
-      overwrite  TYPE i VALUE 3,
-      delete     TYPE i VALUE 4,
-      delete_add TYPE i VALUE 5,
-      packmove   TYPE i VALUE 6,
-      data_loss  TYPE i VALUE 7,
+      no_support            TYPE i VALUE -1,
+      none                  TYPE i VALUE 0,
+      add                   TYPE i VALUE 1,
+      update                TYPE i VALUE 2,
+      overwrite             TYPE i VALUE 3,
+      delete                TYPE i VALUE 4,
+      delete_add            TYPE i VALUE 5,
+      packmove              TYPE i VALUE 6,
+      data_loss             TYPE i VALUE 7,
+      delete_tabl_with_data TYPE i VALUE 8,
     END OF c_deserialize_action.
 
 ENDINTERFACE.

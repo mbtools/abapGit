@@ -131,6 +131,35 @@ CLASS zcl_abapgit_git_pack DEFINITION
         !cv_decompressed TYPE xstring
       RAISING
         zcx_abapgit_exception .
+    CLASS-METHODS decompress_object
+      IMPORTING
+        !iv_expected     TYPE i
+      CHANGING
+        !cv_data         TYPE xstring
+        !cv_decompressed TYPE xstring
+      RAISING
+        zcx_abapgit_exception .
+    CLASS-METHODS find_zlib_end
+      IMPORTING
+        !iv_data         TYPE xstring
+        !iv_decompressed TYPE xstring
+      RETURNING
+        VALUE(rv_end)    TYPE i .
+    CLASS-METHODS inflates_to
+      IMPORTING
+        !iv_data         TYPE xstring
+        !iv_length       TYPE i
+        !iv_tail         TYPE xstring
+        !iv_decompressed TYPE xstring
+      RETURNING
+        VALUE(rv_equal)  TYPE abap_bool .
+    CLASS-METHODS stream_ended_by
+      IMPORTING
+        !iv_data         TYPE xstring
+        !iv_length       TYPE i
+        !iv_decompressed TYPE xstring
+      RETURNING
+        VALUE(rv_ended)  TYPE abap_bool .
 ENDCLASS.
 
 
@@ -148,10 +177,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
           lv_len            TYPE i,
           lv_sha1           TYPE zif_abapgit_git_definitions=>ty_sha1,
           lv_ref_delta      TYPE zif_abapgit_git_definitions=>ty_sha1,
-          lv_compressed_len TYPE i,
-          lv_compressed     TYPE xstring,
           lv_decompressed   TYPE xstring,
-          lv_decompress_len TYPE i,
           lv_xstring        TYPE xstring,
           lv_expected       TYPE i,
           ls_object         LIKE LINE OF rt_objects,
@@ -206,43 +232,12 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
 
 *******************************
 
-      IF lv_zlib = c_zlib.
-        cl_abap_gzip=>decompress_binary(
-          EXPORTING
-            gzip_in     = lv_data
-          IMPORTING
-            raw_out     = lv_decompressed
-            raw_out_len = lv_decompress_len ).
-
-        IF lv_expected <> lv_decompress_len.
-          zcx_abapgit_exception=>raise( |Decompression failed| ).
-        ENDIF.
-
-        cl_abap_gzip=>compress_binary(
-          EXPORTING
-            raw_in         = lv_decompressed
-          IMPORTING
-            gzip_out       = lv_compressed
-            gzip_out_len   = lv_compressed_len ).
-
-        IF xstrlen( lv_data ) <= lv_compressed_len OR
-          lv_compressed(lv_compressed_len) <> lv_data(lv_compressed_len).
-          "Lets try with zlib before error in out for good
-          "This fixes issues with TFS 2017 and visualstudio.com Git repos
-          zlib_decompress( CHANGING cv_data = lv_data
-                                    cv_decompressed = lv_decompressed ).
-        ELSE.
-          lv_data = lv_data+lv_compressed_len.
-        ENDIF.
-
-      ELSEIF lv_zlib = c_zlib_hmm.
-* cl_abap_gzip compression works for header '789C', but does not work for
-* '7801', call custom implementation of DEFLATE algorithm.
-* The custom implementation could handle both, but most likely the kernel
-* implementation runs faster than the custom ABAP.
-        zlib_decompress( CHANGING cv_data = lv_data
-                                  cv_decompressed = lv_decompressed ).
-      ENDIF.
+      decompress_object(
+        EXPORTING
+          iv_expected     = lv_expected
+        CHANGING
+          cv_data         = lv_data
+          cv_decompressed = lv_decompressed ).
 
       CLEAR ls_object.
       ls_object-adler32 = lv_data(4).
@@ -250,7 +245,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
 
       IF lv_type = zif_abapgit_git_definitions=>c_type-ref_d.
         ls_object-sha1 = lv_ref_delta.
-        TRANSLATE ls_object-sha1 TO LOWER CASE.
+        ls_object-sha1 = to_lower( ls_object-sha1 ).
       ELSE.
         ls_object-sha1 = zcl_abapgit_hash=>sha1(
           iv_type = lv_type
@@ -288,7 +283,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
     FIELD-SYMBOLS: <lv_string> LIKE LINE OF lt_string.
 
 
-    lv_string = zcl_abapgit_convert=>xstring_to_string_utf8( iv_data ).
+    lv_string = zcl_abapgit_convert=>xstring_to_string_utf8_raw( iv_data ).
 
     SPLIT lv_string AT cl_abap_char_utilities=>newline INTO TABLE lt_string.
 
@@ -322,7 +317,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
       FIND REGEX |-----END PGP SIGNATURE-----[[:space:]]+|
         IN lv_string
         MATCH OFFSET lv_offset
-        MATCH LENGTH lv_length.
+        MATCH LENGTH lv_length ##REGEX_POSIX.
       lv_length = lv_length - 1.
       lv_length_gpgsig = lv_offset + lv_length - 7.
       lv_length = lv_offset + lv_length.
@@ -351,7 +346,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
     FIELD-SYMBOLS: <lv_string> LIKE LINE OF lt_string.
 
 
-    lv_string = zcl_abapgit_convert=>xstring_to_string_utf8( iv_data ).
+    lv_string = zcl_abapgit_convert=>xstring_to_string_utf8_raw( iv_data ).
 
     SPLIT lv_string AT cl_abap_char_utilities=>newline INTO TABLE lt_string.
 
@@ -371,7 +366,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
           FIND FIRST OCCURRENCE OF REGEX `(.*)<(.*)>`
                      IN lv_trash
                      SUBMATCHES rs_tag-tagger_name
-                                rs_tag-tagger_email.
+                                rs_tag-tagger_email ##REGEX_POSIX.
 
           rs_tag-tagger_name = condense( rs_tag-tagger_name ).
 
@@ -428,7 +423,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
       lv_len = lv_match - lv_cursor.
       lv_xstring = iv_data+lv_cursor(lv_len).
 
-      lv_string = zcl_abapgit_convert=>xstring_to_string_utf8( lv_xstring ).
+      lv_string = zcl_abapgit_convert=>xstring_to_string_utf8_raw( lv_xstring ).
       SPLIT lv_string AT space INTO lv_chmod lv_name.
 
       ls_node-chmod = lv_chmod.
@@ -443,13 +438,69 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
       lv_offset = lv_match + 1.
       ls_node-name = lv_name.
       ls_node-sha1 = iv_data+lv_offset(lc_sha_length).
-      TRANSLATE ls_node-sha1 TO LOWER CASE.
+      ls_node-sha1 = to_lower( ls_node-sha1 ).
       APPEND ls_node TO rt_nodes.
 
       lv_cursor = lv_match + 1 + lc_sha_length.
     ENDDO.
 
   ENDMETHOD.
+
+  METHOD decompress_object.
+
+    DATA: lv_decompress_len TYPE i,
+          lv_compressed     TYPE xstring,
+          lv_compressed_len TYPE i,
+          lv_end            TYPE i.
+
+    " Data the kernel cannot decompress takes the fallback below
+    TRY.
+        cl_abap_gzip=>decompress_binary(
+          EXPORTING
+            gzip_in     = cv_data
+          IMPORTING
+            raw_out     = cv_decompressed
+            raw_out_len = lv_decompress_len ).
+      CATCH cx_sy_compression_error cx_sy_buffer_overflow.
+        lv_decompress_len = -1.
+    ENDTRY.
+
+    IF lv_decompress_len = iv_expected.
+      " The kernel does not tell where the stream ends. If the git server compressed the
+      " same way as the kernel, compressing again gives the length.
+      cl_abap_gzip=>compress_binary(
+        EXPORTING
+          raw_in       = cv_decompressed
+        IMPORTING
+          gzip_out     = lv_compressed
+          gzip_out_len = lv_compressed_len ).
+
+      IF xstrlen( cv_data ) > lv_compressed_len AND lv_compressed(lv_compressed_len) = cv_data(lv_compressed_len).
+        cv_data = cv_data+lv_compressed_len.
+        RETURN.
+      ENDIF.
+
+      " Otherwise find the Adler-32 checksum that ends the stream
+      lv_end = find_zlib_end(
+        iv_data         = cv_data
+        iv_decompressed = cv_decompressed ).
+      IF lv_end > 0.
+        cv_data = cv_data+lv_end.
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    " Last resort, slow: DEFLATE implemented in ABAP
+    " This also fixes issues with TFS 2017 and visualstudio.com Git repos
+    zlib_decompress( CHANGING cv_data         = cv_data
+                              cv_decompressed = cv_decompressed ).
+
+    IF xstrlen( cv_decompressed ) <> iv_expected.
+      zcx_abapgit_exception=>raise( |Decompression failed| ).
+    ENDIF.
+
+  ENDMETHOD.
+
 
   METHOD encode.
 
@@ -516,7 +567,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
 
 
     lv_tree_lower = is_commit-tree.
-    TRANSLATE lv_tree_lower TO LOWER CASE.
+    lv_tree_lower = to_lower( lv_tree_lower ).
 
     lv_string = ''.
 
@@ -525,7 +576,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
 
     IF NOT is_commit-parent IS INITIAL.
       lv_parent_lower = is_commit-parent.
-      TRANSLATE lv_parent_lower TO LOWER CASE.
+      lv_parent_lower = to_lower( lv_parent_lower ).
 
       CONCATENATE 'parent' lv_parent_lower
         INTO lv_tmp SEPARATED BY space.
@@ -534,7 +585,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
 
     IF NOT is_commit-parent2 IS INITIAL.
       lv_parent_lower = is_commit-parent2.
-      TRANSLATE lv_parent_lower TO LOWER CASE.
+      lv_parent_lower = to_lower( lv_parent_lower ).
 
       CONCATENATE 'parent' lv_parent_lower
         INTO lv_tmp SEPARATED BY space.
@@ -611,6 +662,53 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD find_zlib_end.
+
+* A zlib stream ends with the Adler-32 checksum of the uncompressed data (RFC 1950).
+* The same four bytes can also occur inside the compressed data, and can overlap the
+* end-of-block code at the real end. A position only counts if the DEFLATE stream ends
+* exactly there: it has ended within the bytes in front of it, but not within one byte
+* less (see stream_ended_by).
+*
+* The kernel ignores bytes after the end of the stream. If the checksum at the real end
+* is corrupt, a later occurrence lies behind the end; that is detected by the same check
+* and the position is rejected.
+
+    DATA: lv_adler32 TYPE zif_abapgit_git_definitions=>ty_adler32,
+          lv_from    TYPE i,
+          lv_offset  TYPE i.
+
+    rv_end = -1.
+    lv_adler32 = zcl_abapgit_hash=>adler32( iv_decompressed ).
+
+    " The shortest DEFLATE stream has two bytes
+    lv_from = 2.
+    WHILE lv_from < xstrlen( iv_data ).
+      FIND FIRST OCCURRENCE OF lv_adler32 IN SECTION OFFSET lv_from OF iv_data
+        IN BYTE MODE MATCH OFFSET lv_offset.
+      IF sy-subrc <> 0.
+        RETURN.
+      ENDIF.
+
+      IF stream_ended_by( iv_data         = iv_data
+                          iv_length       = lv_offset
+                          iv_decompressed = iv_decompressed ) = abap_true.
+        IF stream_ended_by( iv_data         = iv_data
+                            iv_length       = lv_offset - 1
+                            iv_decompressed = iv_decompressed ) = abap_true.
+          " Behind the end of the stream, every later position is as well
+          RETURN.
+        ENDIF.
+        rv_end = lv_offset.
+        RETURN.
+      ENDIF.
+
+      lv_from = lv_offset + 1.
+    ENDWHILE.
+
+  ENDMETHOD.
+
+
   METHOD get_length.
 
 * https://github.com/git/git/blob/master/Documentation/technical/pack-format.txt
@@ -620,25 +718,39 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
 *    is the least significant part, and sizeN is the
 *    most significant part.
 
-    DATA: lv_x           TYPE x,
-          lv_length_bits TYPE string,
-          lv_bitbyte     TYPE zif_abapgit_git_definitions=>ty_bitbyte.
+    CONSTANTS: lc_msb  TYPE x LENGTH 1 VALUE '80',  " 10000000 - MSB continuation flag
+               lc_low4 TYPE x LENGTH 1 VALUE '0F',  " 00001111 - lower 4 bits mask
+               lc_low7 TYPE x LENGTH 1 VALUE '7F',  " 01111111 - lower 7 bits mask
+               lc_zero TYPE x LENGTH 1 VALUE '00'.
 
+    DATA: lv_byte     TYPE x LENGTH 1,
+          lv_bits     TYPE x LENGTH 1,
+          lv_bits_int TYPE i,
+          lv_factor   TYPE i.
 
-    lv_x = cv_data(1).
-    lv_bitbyte = zcl_abapgit_convert=>x_to_bitbyte( lv_x ).
-
+    lv_byte = cv_data(1).
     cv_data = cv_data+1.
-    lv_length_bits = lv_bitbyte+4.
 
-    WHILE lv_bitbyte(1) <> '0'.
-      lv_x = cv_data(1).
-      lv_bitbyte = zcl_abapgit_convert=>x_to_bitbyte( lv_x ).
+* First byte: lower 4 bits contain the initial length value
+    lv_bits = lv_byte BIT-AND lc_low4.
+    ev_length = lv_bits.
+    lv_factor = 16. " 2^4, first continuation byte shifts by 4
+
+* While MSB is set, continue reading bytes
+    WHILE lv_byte BIT-AND lc_msb <> lc_zero.
+      IF sy-index > 1.
+        lv_factor = lv_factor * 128. " 2^7, each subsequent byte shifts by 7 more bits
+      ENDIF.
+      IF xstrlen( cv_data ) = 0.
+        EXIT.
+      ENDIF.
+      lv_byte = cv_data(1).
       cv_data = cv_data+1.
-      CONCATENATE lv_bitbyte+1 lv_length_bits INTO lv_length_bits.
+* Add the lower 7 bits multiplied by the current factor
+      lv_bits = lv_byte BIT-AND lc_low7.
+      lv_bits_int = lv_bits.
+      ev_length = ev_length + lv_bits_int * lv_factor.
     ENDWHILE.
-
-    ev_length = zcl_abapgit_convert=>bitbyte_to_int( lv_length_bits ).
 
   ENDMETHOD.
 
@@ -664,6 +776,59 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
       WHEN OTHERS.
         zcx_abapgit_exception=>raise( |Todo, unknown git pack type| ).
     ENDCASE.
+
+  ENDMETHOD.
+
+
+  METHOD inflates_to.
+
+    DATA: lv_prefix TYPE xstring,
+          lv_raw    TYPE xstring.
+
+    CONCATENATE iv_data(iv_length) iv_tail INTO lv_prefix IN BYTE MODE.
+    TRY.
+        cl_abap_gzip=>decompress_binary(
+          EXPORTING
+            gzip_in = lv_prefix
+          IMPORTING
+            raw_out = lv_raw ).
+        rv_equal = boolc( lv_raw = iv_decompressed ).
+      CATCH cx_sy_compression_error cx_sy_buffer_overflow.
+        rv_equal = abap_false.
+    ENDTRY.
+
+  ENDMETHOD.
+
+
+  METHOD stream_ended_by.
+
+* The kernel does not report a truncated stream: a stream cut after its last data byte,
+* but before the end-of-block code, still decompresses to all of the data. So the first
+* iv_length bytes are decompressed twice, followed once by zero bits and once by one bits.
+* If the stream ended within iv_length bytes, both tails are ignored. Otherwise the next
+* bit differs between the tails, so at least one of them continues the stream and yields
+* more data or an error (another block, invalid block type or code, stored block length).
+
+    CONSTANTS: lc_zeros TYPE x LENGTH 8 VALUE '0000000000000000',
+               lc_ones  TYPE x LENGTH 8 VALUE 'FFFFFFFFFFFFFFFF'.
+
+    DATA lv_tail TYPE xstring.
+
+    rv_ended = abap_false.
+
+    lv_tail = lc_zeros.
+    IF inflates_to( iv_data         = iv_data
+                    iv_length       = iv_length
+                    iv_tail         = lv_tail
+                    iv_decompressed = iv_decompressed ) = abap_false.
+      RETURN.
+    ENDIF.
+
+    lv_tail = lc_ones.
+    rv_ended = inflates_to( iv_data         = iv_data
+                            iv_length       = iv_length
+                            iv_tail         = lv_tail
+                            iv_decompressed = iv_decompressed ).
 
   ENDMETHOD.
 

@@ -69,6 +69,9 @@ CLASS zcl_abapgit_objects DEFINITION
     CLASS-METHODS supported_list
       RETURNING
         VALUE(rt_types) TYPE zif_abapgit_objects=>ty_types_tt.
+    CLASS-METHODS supported_list_details
+      RETURNING
+        VALUE(rt_details) TYPE zif_abapgit_objects=>ty_type_details_tt.
     CLASS-METHODS is_active
       IMPORTING
         !is_item         TYPE zif_abapgit_definitions=>ty_item
@@ -110,21 +113,20 @@ CLASS zcl_abapgit_objects DEFINITION
         !is_item             TYPE zif_abapgit_definitions=>ty_item
       RETURNING
         VALUE(rv_class_name) TYPE string .
-    CLASS-METHODS update_package_tree
-      IMPORTING
-        !iv_package TYPE devclass .
     CLASS-METHODS delete_object
       IMPORTING
         !iv_package   TYPE devclass
         !is_item      TYPE zif_abapgit_definitions=>ty_item
         !iv_transport TYPE trkorr
+        !ii_log       TYPE REF TO zif_abapgit_log
       RAISING
         zcx_abapgit_exception .
     CLASS-METHODS deserialize_steps
       IMPORTING
+        !iv_package     TYPE devclass
         !it_steps       TYPE zif_abapgit_objects=>ty_step_data_tt
         !ii_log         TYPE REF TO zif_abapgit_log
-        !iv_transport   TYPE trkorr
+        !is_checks      TYPE zif_abapgit_definitions=>ty_deserialize_checks
         !io_i18n_params TYPE REF TO zcl_abapgit_i18n_params
       CHANGING
         !ct_files       TYPE zif_abapgit_git_definitions=>ty_file_signatures_tt
@@ -132,11 +134,12 @@ CLASS zcl_abapgit_objects DEFINITION
         zcx_abapgit_exception .
     CLASS-METHODS deserialize_step
       IMPORTING
-        !is_step      TYPE zif_abapgit_objects=>ty_step_data
-        !ii_log       TYPE REF TO zif_abapgit_log
-        !iv_transport TYPE trkorr
+        !iv_package TYPE devclass
+        !is_step    TYPE zif_abapgit_objects=>ty_step_data
+        !ii_log     TYPE REF TO zif_abapgit_log
+        !is_checks  TYPE zif_abapgit_definitions=>ty_deserialize_checks
       CHANGING
-        !ct_files     TYPE zif_abapgit_git_definitions=>ty_file_signatures_tt
+        !ct_files   TYPE zif_abapgit_git_definitions=>ty_file_signatures_tt
       RAISING
         zcx_abapgit_exception .
     CLASS-METHODS deserialize_lxe
@@ -194,12 +197,6 @@ CLASS zcl_abapgit_objects DEFINITION
     CLASS-METHODS get_deserialize_steps
       RETURNING
         VALUE(rt_steps) TYPE zif_abapgit_objects=>ty_step_data_tt .
-    CLASS-METHODS check_main_package
-      IMPORTING
-        !iv_package  TYPE devclass
-        !iv_obj_type TYPE tadir-object
-      RAISING
-        zcx_abapgit_exception .
     CLASS-METHODS change_package_assignments
       IMPORTING
         !is_item TYPE zif_abapgit_definitions=>ty_item
@@ -210,11 +207,40 @@ CLASS zcl_abapgit_objects DEFINITION
       RETURNING
         VALUE(rv_extra) TYPE string.
 
+    CLASS-METHODS collect_packages
+      IMPORTING
+        !it_steps          TYPE zif_abapgit_objects=>ty_step_data_tt
+        !it_results        TYPE zif_abapgit_definitions=>ty_results_tt
+      RETURNING
+        VALUE(rt_packages) TYPE zif_abapgit_sap_package=>ty_devclass_tt .
+    CLASS-METHODS update_package_trees
+      IMPORTING
+        !it_packages TYPE zif_abapgit_sap_package=>ty_devclass_tt
+      RAISING
+        zcx_abapgit_exception .
+
     CLASS-METHODS is_type_supported_exit
       IMPORTING
         !iv_obj_type   TYPE zif_abapgit_definitions=>ty_item-obj_type
       RETURNING
         VALUE(rv_bool) TYPE abap_bool.
+
+    CLASS-METHODS is_prog_enho_include
+      IMPORTING
+        !iv_obj_name   TYPE tadir-obj_name
+      RETURNING
+        VALUE(rv_bool) TYPE abap_bool.
+
+    CLASS-METHODS read_metadata
+      IMPORTING
+        !is_item     TYPE zif_abapgit_definitions=>ty_item
+        !io_files    TYPE REF TO zcl_abapgit_objects_files
+      EXPORTING
+        !eo_xml      TYPE REF TO zif_abapgit_xml_input
+        !es_metadata TYPE zif_abapgit_definitions=>ty_metadata
+      RAISING
+        zcx_abapgit_exception.
+
 ENDCLASS.
 
 
@@ -295,33 +321,6 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD check_main_package.
-
-    " check package restrictions, closed package, descriptive or
-    " functional package
-    cl_pak_object_types=>check_object_type(
-      EXPORTING
-        i_working_mode         = 'I'
-        i_package_name         = iv_package
-        i_pgmid                = 'R3TR'
-        i_object_type          = iv_obj_type
-      EXCEPTIONS
-        wrong_object_type      = 1
-        package_not_extensible = 2
-        package_not_loaded     = 3
-        OTHERS                 = 4 ).
-    CASE sy-subrc.
-      WHEN 0.
-        RETURN.
-      WHEN 2.
-        zcx_abapgit_exception=>raise( |Object type { iv_obj_type } not allowed for package { iv_package }| ).
-      WHEN OTHERS.
-        zcx_abapgit_exception=>raise_t100( ).
-    ENDCASE.
-
-  ENDMETHOD.
-
-
   METHOD check_objects_locked.
 
     DATA: li_obj TYPE REF TO zif_abapgit_object.
@@ -340,7 +339,7 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
 
       IF li_obj->is_locked( ) = abap_true.
         zcx_abapgit_exception=>raise( |Object { <ls_item>-obj_type } { <ls_item>-obj_name } |
-                                   && |is locked. Action not possible.| ).
+                                   && |is open or being edited by a user.| ).
       ENDIF.
 
     ENDLOOP.
@@ -380,6 +379,28 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
   METHOD class_name.
 
     CONCATENATE 'ZCL_ABAPGIT_OBJECT_' is_item-obj_type INTO rv_class_name.
+
+  ENDMETHOD.
+
+
+  METHOD collect_packages.
+
+    DATA ls_deser  TYPE zif_abapgit_objects=>ty_deserialization.
+    DATA ls_result TYPE zif_abapgit_definitions=>ty_result.
+
+    FIELD-SYMBOLS <ls_step> TYPE zif_abapgit_objects=>ty_step_data.
+
+    LOOP AT it_steps ASSIGNING <ls_step>.
+      LOOP AT <ls_step>-objects INTO ls_deser.
+        IF ls_deser-package IS NOT INITIAL.
+          COLLECT ls_deser-package INTO rt_packages.
+        ENDIF.
+      ENDLOOP.
+    ENDLOOP.
+
+    LOOP AT it_results INTO ls_result WHERE packmove = abap_true AND package IS NOT INITIAL.
+      COLLECT ls_result-package INTO rt_packages.
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -432,7 +453,7 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
               is_item     = is_item
               iv_language = zif_abapgit_definitions=>c_english.
         ENDIF.
-      CATCH cx_sy_create_object_error.
+      CATCH cx_sy_create_object_error zcx_abapgit_exception.
         IF iv_native_only = abap_true.
           " No native support? -> fail
           RAISE EXCEPTION TYPE zcx_abapgit_type_not_supported EXPORTING obj_type = is_item-obj_type.
@@ -450,7 +471,7 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
                 EXPORTING
                   is_item = is_item.
             ENDIF.
-          CATCH cx_sy_create_object_error.
+          CATCH cx_sy_create_object_error zcx_abapgit_exception.
             RAISE EXCEPTION TYPE zcx_abapgit_type_not_supported EXPORTING obj_type = is_item-obj_type.
         ENDTRY.
     ENDTRY.
@@ -517,7 +538,8 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
             delete_object(
               iv_package   = <ls_tadir>-devclass
               is_item      = ls_item
-              iv_transport = is_checks-transport-transport ).
+              iv_transport = is_checks-transport-transport
+              ii_log       = ii_log ).
 
             INSERT <ls_tadir> INTO TABLE lt_deleted.
             DELETE lt_tadir.
@@ -570,7 +592,8 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
 
     li_obj = create_object( is_item ).
     li_obj->delete( iv_package   = iv_package
-                    iv_transport = iv_transport ).
+                    iv_transport = iv_transport
+                    ii_log       = ii_log ).
 
   ENDMETHOD.
 
@@ -617,7 +640,7 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
 
     lt_results = zcl_abapgit_file_deserialize=>get_results(
       ii_repo = ii_repo
-      ii_log = ii_log ).
+      ii_log  = ii_log ).
 
     IF lt_results IS INITIAL.
       RETURN.
@@ -681,9 +704,9 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
               io_dot  = lo_dot
               iv_path = <ls_result>-path ).
 
-            check_main_package(
-              iv_package  = lv_package
-              iv_obj_type = ls_item-obj_type ).
+            zcl_abapgit_factory=>get_sap_package( lv_package )->check_object_type( ls_item-obj_type ).
+          ELSE.
+            lv_package = ii_repo->get_package( ).
           ENDIF.
 
           IF ls_item-obj_type = 'DEVC'.
@@ -694,8 +717,8 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
 
           ls_item-devclass = lv_package.
           ls_item-abap_language_version = lo_abap_language_vers->get_abap_language_vers_by_objt(
-                                                                    iv_object_type = ls_item-obj_type
-                                                                    iv_package = lv_package ).
+            iv_object_type = ls_item-obj_type
+            iv_package     = lv_package ).
 
           IF <ls_result>-packmove = abap_true.
             " Move object to new package
@@ -712,14 +735,13 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
 
           lo_files->set_files( lt_remote ).
 
-          IF lo_files->is_json_metadata( ) = abap_false.
-            "analyze XML in order to instantiate the proper serializer
-            lo_xml = lo_files->read_xml( ).
-            ls_metadata = lo_xml->get_metadata( ).
-          ELSE.
-            " there's no XML and metadata for JSON format
-            CLEAR: lo_xml, ls_metadata.
-          ENDIF.
+          read_metadata(
+            EXPORTING
+              is_item     = ls_item
+              io_files    = lo_files
+            IMPORTING
+              eo_xml      = lo_xml
+              es_metadata = ls_metadata ).
 
           li_obj = create_object(
             is_item        = ls_item
@@ -747,9 +769,9 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
           ENDLOOP.
 
         CATCH zcx_abapgit_exception INTO lx_exc.
-          ii_log->add_exception( ix_exc = lx_exc
+          ii_log->add_exception( ix_exc  = lx_exc
                                  is_item = ls_item ).
-          ii_log->add_error( iv_msg = |Import of object { ls_item-obj_name } failed|
+          ii_log->add_error( iv_msg  = |Import of object { ls_item-obj_name } failed|
                              is_item = ls_item ).
           "object should not be part of any deserialization step
           CONTINUE.
@@ -762,14 +784,17 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
     "run deserialize for all steps and its objects
     deserialize_steps(
       EXPORTING
+        iv_package     = ii_repo->get_package( )
         it_steps       = lt_steps
         ii_log         = ii_log
         io_i18n_params = lo_i18n_params
-        iv_transport   = is_checks-transport-transport
+        is_checks      = is_checks
       CHANGING
         ct_files       = rt_accessed_files ).
 
-    update_package_tree( ii_repo->get_package( ) ).
+    update_package_trees( collect_packages(
+      it_steps   = lt_steps
+      it_results = lt_results ) ).
 
     " Set the original system for all updated objects to what's defined in repo settings
     update_original_system(
@@ -833,10 +858,11 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
 
   METHOD deserialize_step.
 
-    DATA: li_progress TYPE REF TO zif_abapgit_progress,
-          li_exit     TYPE REF TO zif_abapgit_exit,
-          lo_base     TYPE REF TO zcl_abapgit_objects_super,
-          lx_exc      TYPE REF TO zcx_abapgit_exception.
+    DATA: li_progress  TYPE REF TO zif_abapgit_progress,
+          li_exit      TYPE REF TO zif_abapgit_exit,
+          lo_base      TYPE REF TO zcl_abapgit_objects_super,
+          lx_exc       TYPE REF TO zcx_abapgit_exception,
+          lv_transport TYPE trkorr.
 
     FIELD-SYMBOLS: <ls_obj> LIKE LINE OF is_step-objects.
 
@@ -853,23 +879,29 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
         iv_text    = |Step { is_step-order } - { is_step-descr }:| &&
                      | { <ls_obj>-item-obj_type } { <ls_obj>-item-obj_name }| ).
 
+      IF zcl_abapgit_factory=>get_cts_api( )->is_object_type_customizing( <ls_obj>-item-obj_type ) = abap_true.
+        lv_transport = is_checks-customizing-transport.
+      ELSE.
+        lv_transport = is_checks-transport-transport.
+      ENDIF.
+
       TRY.
           <ls_obj>-obj->deserialize( iv_package   = <ls_obj>-package
                                      io_xml       = <ls_obj>-xml
                                      iv_step      = is_step-step_id
                                      ii_log       = ii_log
-                                     iv_transport = iv_transport ).
+                                     iv_transport = lv_transport ).
 
           lo_base ?= <ls_obj>-obj.
           APPEND LINES OF lo_base->get_accessed_files( ) TO ct_files.
 
-          ii_log->add_success( iv_msg = |Object { <ls_obj>-item-obj_name } imported|
+          ii_log->add_success( iv_msg  = |Object { <ls_obj>-item-obj_name } imported|
                                is_item = <ls_obj>-item ).
 
         CATCH zcx_abapgit_exception INTO lx_exc.
-          ii_log->add_exception( ix_exc = lx_exc
+          ii_log->add_exception( ix_exc  = lx_exc
                                  is_item = <ls_obj>-item ).
-          ii_log->add_error( iv_msg = |Import of object { <ls_obj>-item-obj_name } failed|
+          ii_log->add_error( iv_msg  = |Import of object { <ls_obj>-item-obj_name } failed|
                              is_item = <ls_obj>-item ).
       ENDTRY.
 
@@ -902,8 +934,10 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
 *   Call postprocessing
     li_exit = zcl_abapgit_exit=>get_instance( ).
 
-    li_exit->deserialize_postprocess( is_step = is_step
-                                      ii_log  = ii_log ).
+    li_exit->deserialize_postprocess(
+      iv_package = iv_package
+      is_step    = is_step
+      ii_log     = ii_log ).
 
   ENDMETHOD.
 
@@ -916,11 +950,12 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
       IF <ls_step>-step_id <> zif_abapgit_object=>gc_step_id-lxe.
         deserialize_step(
           EXPORTING
-            is_step      = <ls_step>
-            ii_log       = ii_log
-            iv_transport = iv_transport
+            iv_package = iv_package
+            is_step    = <ls_step>
+            ii_log     = ii_log
+            is_checks  = is_checks
           CHANGING
-            ct_files     = ct_files ).
+            ct_files   = ct_files ).
       ELSEIF io_i18n_params->is_lxe_applicable( ) = abap_true.
         deserialize_lxe(
           EXPORTING
@@ -1007,7 +1042,7 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
   METHOD get_extra_from_filename.
 
     IF iv_filename IS NOT INITIAL.
-      FIND REGEX '\..*\.([\-a-z0-9_%]*)\.' IN iv_filename SUBMATCHES rv_extra.
+      FIND REGEX '\..*\.([\-a-z0-9_%]*)\.' IN iv_filename SUBMATCHES rv_extra ##REGEX_POSIX.
       IF sy-subrc = 0.
         rv_extra = cl_http_utility=>unescape_url( rv_extra ).
       ENDIF.
@@ -1035,6 +1070,37 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
         " Ignore errors and assume active state
         rv_active = abap_true.
     ENDTRY.
+
+  ENDMETHOD.
+
+
+  METHOD is_prog_enho_include.
+
+    DATA lv_enho_name TYPE enhname.
+
+    " ENHO includes ending in 'E' or 'EIMP' at position 31 shouldn't be in TADIR
+    " but appear due to bug (SAP note 1025291). Skip them, sources are in ENHO.
+
+    " Format: <enho_name><padding_with_=><E/EIMP>
+    " Example: ZMM_SOME_ENHANCEMENT==========E
+
+    IF NOT ( iv_obj_name+30(4) = 'EIMP' OR
+             iv_obj_name+30(4) = 'E   ' ).
+      RETURN.
+    ENDIF.
+
+    " Extract enhancement name: first 30 chars, strip trailing '='
+    lv_enho_name = iv_obj_name(30).
+    SHIFT lv_enho_name RIGHT DELETING TRAILING '='.
+    SHIFT lv_enho_name LEFT DELETING LEADING space.
+
+    " Check if corresponding ENHO exists
+    SELECT SINGLE obj_name FROM tadir INTO lv_enho_name
+      WHERE pgmid = 'R3TR'
+      AND object = 'ENHO'
+      AND obj_name = lv_enho_name.
+
+    rv_bool = boolc( sy-subrc = 0 ).
 
   ENDMETHOD.
 
@@ -1182,6 +1248,34 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD read_metadata.
+
+    DATA li_registry TYPE REF TO zif_abapgit_aff_registry.
+
+    CLEAR: eo_xml, es_metadata.
+
+    IF io_files->is_json_metadata( ) = abap_true.
+      " There's no XML and metadata for JSON (AFF) format
+      li_registry = zcl_abapgit_aff_factory=>get_registry( ).
+      IF li_registry->is_supported_object_type( is_item-obj_type ) = abap_false.
+        IF li_registry->is_experimental_object_type( is_item-obj_type ) = abap_true.
+          zcx_abapgit_exception=>raise( |Object is serialized in AFF format. Enable experimental | &&
+            |feature { zcl_abapgit_aff_registry=>c_aff_feature } in global settings| ).
+        ELSE.
+          zcx_abapgit_exception=>raise( |Object is serialized in AFF format| &&
+            |, which is not supported for object type { is_item-obj_type }| ).
+        ENDIF.
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    " Analyze XML in order to instantiate the proper serializer
+    eo_xml = io_files->read_xml( ).
+    es_metadata = eo_xml->get_metadata( ).
+
+  ENDMETHOD.
+
+
   METHOD serialize.
 
     DATA: li_obj   TYPE REF TO zif_abapgit_object,
@@ -1195,6 +1289,12 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
       zcx_abapgit_exception=>raise( |Object type ignored, not supported: {
         is_item-obj_type }-{
         is_item-obj_name }| ).
+    ENDIF.
+
+    " Skip enhancement implementation includes - handled by ENHO serializer
+    " See SAP note 1025291 for background on TADIR entries
+    IF is_item-obj_type = 'PROG' AND is_prog_enho_include( is_item-obj_name ) = abap_true.
+      zcx_abapgit_exception=>raise( |Object skipped, ENHO include should not be in TADIR: PROG { is_item-obj_name }| ).
     ENDIF.
 
     lo_files = zcl_abapgit_objects_files=>new( is_item ).
@@ -1296,6 +1396,56 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD supported_list_details.
+
+    DATA lt_types   TYPE zif_abapgit_objects=>ty_types_tt.
+    DATA lv_type    LIKE LINE OF lt_types.
+    DATA lt_objects TYPE STANDARD TABLE OF ko100 WITH DEFAULT KEY.
+    DATA ls_details LIKE LINE OF rt_details.
+    DATA li_aff     TYPE REF TO zif_abapgit_aff_registry.
+    DATA lt_descr   TYPE zif_abapgit_oo_object_fnc=>ty_seoclasstx_tt.
+    DATA ls_descr   LIKE LINE OF lt_descr.
+
+    FIELD-SYMBOLS <ls_object> LIKE LINE OF lt_objects.
+
+    CALL FUNCTION 'TR_OBJECT_TABLE'
+      TABLES
+        wt_object_text = lt_objects
+      EXCEPTIONS
+        OTHERS         = 1 ##FM_SUBRC_OK.
+
+    lt_types = supported_list( ).
+    li_aff = zcl_abapgit_aff_factory=>get_registry( ).
+
+    LOOP AT lt_types INTO lv_type.
+      CLEAR ls_details.
+      ls_details-obj_type = lv_type.
+
+      READ TABLE lt_objects ASSIGNING <ls_object> WITH KEY pgmid = 'R3TR' object = lv_type.
+      IF sy-subrc = 0.
+        ls_details-description = <ls_object>-text.
+      ELSE.
+        " Object type added via user exit, use description of object handler
+        lt_descr = zcl_abapgit_oo_factory=>get_by_type( 'CLAS' )->read_descriptions_class(
+          |ZCL_ABAPGIT_OBJECT_{ lv_type }| ).
+        READ TABLE lt_descr INTO ls_descr WITH KEY langu = sy-langu.
+        IF sy-subrc = 0.
+          ls_details-description = |abapGit Enhancement: { replace(
+            val  = ls_descr-descript
+            sub  = 'abapGit - '
+            with = '' ) }|.
+        ENDIF.
+      ENDIF.
+
+      ls_details-aff_supported    = li_aff->is_supported_object_type( lv_type ).
+      ls_details-aff_experimental = li_aff->is_experimental_object_type( lv_type ).
+
+      INSERT ls_details INTO TABLE rt_details.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
   METHOD update_original_system.
 
     DATA:
@@ -1306,6 +1456,10 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
       lx_error               TYPE REF TO zcx_abapgit_exception.
 
     FIELD-SYMBOLS <ls_item> LIKE LINE OF it_items.
+
+    IF io_dot IS INITIAL.
+      RETURN.
+    ENDIF.
 
     lv_srcsystem = io_dot->get_original_system( ).
 
@@ -1324,7 +1478,7 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
 
     ii_log->add_info( |>> Setting original system| ).
 
-    LOOP AT it_items ASSIGNING <ls_item>.
+    LOOP AT it_items ASSIGNING <ls_item> WHERE obj_type <> 'NSPC'.
       " Local packages are not stored in TADIR
       IF <ls_item>-obj_type = 'DEVC' AND <ls_item>-obj_name(1) = '$'.
         CONTINUE.
@@ -1355,24 +1509,12 @@ CLASS zcl_abapgit_objects IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD update_package_tree.
+  METHOD update_package_trees.
 
-    DATA: lt_packages TYPE zif_abapgit_sap_package=>ty_devclass_tt,
-          lv_package  LIKE LINE OF lt_packages,
-          lv_tree     TYPE dirtree-tname.
+    DATA lv_package TYPE devclass.
 
-
-    lt_packages = zcl_abapgit_factory=>get_sap_package( iv_package )->list_subpackages( ).
-    APPEND iv_package TO lt_packages.
-
-    LOOP AT lt_packages INTO lv_package.
-* update package tree for SE80
-      lv_tree = 'EU_' && lv_package.
-      CALL FUNCTION 'WB_TREE_ACTUALIZE'
-        EXPORTING
-          tree_name              = lv_tree
-          without_crossreference = abap_true
-          with_tcode_index       = abap_true.
+    LOOP AT it_packages INTO lv_package.
+      zcl_abapgit_factory=>get_sap_package( lv_package )->update_tree( ).
     ENDLOOP.
 
   ENDMETHOD.

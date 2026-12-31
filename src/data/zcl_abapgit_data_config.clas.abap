@@ -5,7 +5,8 @@ CLASS zcl_abapgit_data_config DEFINITION
 
   PUBLIC SECTION.
 
-    INTERFACES zif_abapgit_data_config .
+    INTERFACES zif_abapgit_data_config.
+
   PROTECTED SECTION.
   PRIVATE SECTION.
 
@@ -27,15 +28,15 @@ CLASS zcl_abapgit_data_config IMPLEMENTATION.
 
   METHOD dump.
 
-    DATA lo_ajson TYPE REF TO zcl_abapgit_ajson.
+    DATA li_ajson TYPE REF TO zif_abapgit_ajson.
     DATA lx_ajson TYPE REF TO zcx_abapgit_ajson_error.
 
     TRY.
-        lo_ajson = zcl_abapgit_ajson=>create_empty( ).
-        lo_ajson->zif_abapgit_ajson~set(
+        li_ajson = zcl_abapgit_ajson=>new( ).
+        li_ajson->set(
           iv_path = '/'
           iv_val  = is_config ).
-        rv_json = zcl_abapgit_convert=>string_to_xstring_utf8( lo_ajson->stringify( 2 ) ).
+        rv_json = zcl_abapgit_convert=>string_to_xstring_utf8( li_ajson->stringify( 2 ) ).
       CATCH zcx_abapgit_ajson_error INTO lx_ajson.
         zcx_abapgit_exception=>raise( lx_ajson->get_text( ) ).
     ENDTRY.
@@ -73,7 +74,7 @@ CLASS zcl_abapgit_data_config IMPLEMENTATION.
 
     DATA ls_file LIKE LINE OF it_files.
     DATA ls_config TYPE zif_abapgit_data_config=>ty_config.
-    DATA lo_ajson TYPE REF TO zcl_abapgit_ajson.
+    DATA li_ajson TYPE REF TO zif_abapgit_ajson.
     DATA lx_ajson TYPE REF TO zcx_abapgit_ajson_error.
 
     CLEAR mt_config.
@@ -82,8 +83,8 @@ CLASS zcl_abapgit_data_config IMPLEMENTATION.
         WHERE path = zif_abapgit_data_config=>c_default_path
         AND filename CP |*.{ zif_abapgit_data_config=>c_config }.{ zif_abapgit_data_config=>c_default_format }|.
       TRY.
-          lo_ajson = zcl_abapgit_ajson=>parse( zcl_abapgit_convert=>xstring_to_string_utf8( ls_file-data ) ).
-          lo_ajson->zif_abapgit_ajson~to_abap( IMPORTING ev_container = ls_config ).
+          li_ajson = zcl_abapgit_ajson=>parse( zcl_abapgit_convert=>xstring_to_string_utf8( ls_file-data ) ).
+          li_ajson->to_abap( IMPORTING ev_container = ls_config ).
         CATCH zcx_abapgit_ajson_error INTO lx_ajson.
           zcx_abapgit_exception=>raise( lx_ajson->get_text( ) ).
       ENDTRY.
@@ -135,6 +136,61 @@ CLASS zcl_abapgit_data_config IMPLEMENTATION.
 
     zif_abapgit_data_config~remove_config( is_config ).
     zif_abapgit_data_config~add_config( is_config ).
+
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_data_persistence~load_config.
+
+    DATA li_ajson TYPE REF TO zif_abapgit_ajson.
+    DATA lx_ajson TYPE REF TO zcx_abapgit_ajson_error.
+    DATA lv_json TYPE string.
+
+    TRY.
+        lv_json = zcl_abapgit_persist_factory=>get_repo_data( )->read( iv_repo_key ).
+      CATCH zcx_abapgit_exception zcx_abapgit_not_found.
+        " Ignore currently, it's not critical for execution, just return empty
+        RETURN.
+    ENDTRY.
+
+    IF lv_json IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        li_ajson = zcl_abapgit_ajson=>parse( lv_json ).
+        li_ajson->to_abap( IMPORTING ev_container = mt_config ).
+      CATCH zcx_abapgit_ajson_error INTO lx_ajson.
+        zcx_abapgit_exception=>raise( lx_ajson->get_text( ) ).
+    ENDTRY.
+
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_data_persistence~save_config.
+
+    DATA li_ajson TYPE REF TO zif_abapgit_ajson.
+    DATA lx_ajson TYPE REF TO zcx_abapgit_ajson_error.
+    DATA lv_json  TYPE string.
+
+    IF mt_config IS INITIAL.
+      zcl_abapgit_persist_factory=>get_repo_data( )->delete( iv_repo_key ).
+      RETURN.
+    ENDIF.
+
+    TRY.
+        li_ajson = zcl_abapgit_ajson=>new( ).
+        li_ajson->set(
+          iv_path = '/'
+          iv_val  = mt_config ).
+        lv_json = li_ajson->stringify( 2 ).
+      CATCH zcx_abapgit_ajson_error INTO lx_ajson.
+        zcx_abapgit_exception=>raise( lx_ajson->get_text( ) ).
+    ENDTRY.
+
+    zcl_abapgit_persist_factory=>get_repo_data( )->update(
+      iv_key  = iv_repo_key
+      iv_json = lv_json ).
 
   ENDMETHOD.
 ENDCLASS.

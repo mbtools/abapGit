@@ -308,7 +308,7 @@ CLASS zcl_abapgit_merge IMPLEMENTATION.
       <ls_ancestor>-time = ls_commit-author.
 
       "Strip Author entry of all but the time component
-      REPLACE ALL OCCURRENCES OF REGEX '[a-zA-Z<>@.-]*' IN <ls_ancestor>-time WITH ''.
+      REPLACE ALL OCCURRENCES OF REGEX '[a-zA-Z<>@.-]*' IN <ls_ancestor>-time WITH '' ##REGEX_POSIX.
       CONDENSE <ls_ancestor>-time.
     ENDLOOP.
 
@@ -428,13 +428,13 @@ CLASS zcl_abapgit_merge IMPLEMENTATION.
     ms_merge-common = find_first_common( it_list1 = lt_asource
                                          it_list2 = lt_atarget ).
 
-    ms_merge-stree = zcl_abapgit_git_porcelain=>full_tree(
+    ms_merge-stree = zcl_abapgit_git_objects=>full_tree(
       it_objects = mt_objects
       iv_parent  = ms_merge-source-sha1 ).
-    ms_merge-ttree = zcl_abapgit_git_porcelain=>full_tree(
+    ms_merge-ttree = zcl_abapgit_git_objects=>full_tree(
       it_objects = mt_objects
       iv_parent  = ms_merge-target-sha1 ).
-    ms_merge-ctree = zcl_abapgit_git_porcelain=>full_tree(
+    ms_merge-ctree = zcl_abapgit_git_objects=>full_tree(
       it_objects = mt_objects
       iv_parent  = ms_merge-common-commit ).
 

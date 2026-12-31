@@ -15,6 +15,16 @@ INTERFACE zif_abapgit_exit PUBLIC.
       clsname TYPE abap_classname,
     END OF ty_class_key.
 
+  METHODS adjust_commit_message
+    IMPORTING
+      !ii_repo_online TYPE REF TO zif_abapgit_repo_online
+      !io_stage       TYPE REF TO zcl_abapgit_stage
+    CHANGING
+      !cv_comment     TYPE string
+      !cv_body        TYPE string
+    RAISING
+      zcx_abapgit_exception.
+
   METHODS adjust_display_commit_url
     IMPORTING
       !iv_repo_url    TYPE csequence
@@ -33,9 +43,30 @@ INTERFACE zif_abapgit_exit PUBLIC.
     RETURNING
       VALUE(rv_filename) TYPE string.
 
+  METHODS adjust_pull_decisions
+    IMPORTING
+      !ii_repo   TYPE REF TO zif_abapgit_repo
+    CHANGING
+      !cs_checks TYPE zif_abapgit_definitions=>ty_deserialize_checks
+    RAISING
+      zcx_abapgit_exception.
+
   METHODS allow_sap_objects
     RETURNING
       VALUE(rv_allowed) TYPE abap_bool.
+
+  METHODS change_committer_info
+    IMPORTING
+      iv_repo_url TYPE csequence
+    CHANGING
+      cv_name     TYPE csequence
+      cv_email    TYPE csequence.
+
+  METHODS change_password_popup_username
+    IMPORTING
+      iv_repo_url TYPE csequence
+    CHANGING
+      cv_user     TYPE string.
 
   METHODS change_local_host
     CHANGING
@@ -106,8 +137,12 @@ INTERFACE zif_abapgit_exit PUBLIC.
 
   METHODS deserialize_postprocess
     IMPORTING
-      !is_step TYPE zif_abapgit_objects=>ty_step_data
-      !ii_log  TYPE REF TO zif_abapgit_log.
+      !iv_package       TYPE devclass OPTIONAL
+      !is_step          TYPE zif_abapgit_objects=>ty_step_data OPTIONAL
+      !ii_log           TYPE REF TO zif_abapgit_log OPTIONAL
+      !it_remote        TYPE zif_abapgit_git_definitions=>ty_files_tt OPTIONAL
+    CHANGING
+      !ct_updated_files TYPE zif_abapgit_git_definitions=>ty_file_signatures_tt OPTIONAL.
 
   METHODS determine_transport_request
     IMPORTING
@@ -115,6 +150,12 @@ INTERFACE zif_abapgit_exit PUBLIC.
       !iv_transport_type    TYPE zif_abapgit_definitions=>ty_transport_type
     CHANGING
       !cv_transport_request TYPE trkorr.
+
+  METHODS enable_adjust_commit_message
+    IMPORTING
+      !ii_repo_online       TYPE REF TO zif_abapgit_repo_online
+    RETURNING
+      VALUE(rv_button_text) TYPE string.
 
   METHODS enhance_any_toolbar
     IMPORTING
@@ -149,6 +190,13 @@ INTERFACE zif_abapgit_exit PUBLIC.
     RAISING
       zcx_abapgit_exception.
 
+  METHODS post_pull
+    IMPORTING
+      !ii_repo TYPE REF TO zif_abapgit_repo
+      !ii_log  TYPE REF TO zif_abapgit_log
+    RAISING
+      zcx_abapgit_exception.
+
   METHODS pre_calculate_repo_status
     IMPORTING
       !is_repo_meta TYPE zif_abapgit_persistence=>ty_repo
@@ -165,11 +213,24 @@ INTERFACE zif_abapgit_exit PUBLIC.
     CHANGING
       !ct_files   TYPE zif_abapgit_definitions=>ty_files_item_tt.
 
+  METHODS validate_before_pull
+    IMPORTING
+      !ii_repo   TYPE REF TO zif_abapgit_repo
+      !is_checks TYPE zif_abapgit_definitions=>ty_deserialize_checks OPTIONAL
+    RAISING
+      zcx_abapgit_exception.
+
   METHODS validate_before_push
     IMPORTING
       !is_comment     TYPE zif_abapgit_git_definitions=>ty_comment
       !io_stage       TYPE REF TO zcl_abapgit_stage
       !ii_repo_online TYPE REF TO zif_abapgit_repo_online
+    RAISING
+      zcx_abapgit_exception.
+
+  METHODS validate_after_push
+    IMPORTING
+      ii_repo_online TYPE REF TO zif_abapgit_repo_online
     RAISING
       zcx_abapgit_exception.
 
@@ -182,10 +243,4 @@ INTERFACE zif_abapgit_exit PUBLIC.
       !is_repo_meta TYPE zif_abapgit_persistence=>ty_repo
       !ii_html      TYPE REF TO zif_abapgit_html.
 
-  METHODS change_committer_info
-    IMPORTING
-      iv_repo_url TYPE csequence
-    CHANGING
-      cv_name     TYPE csequence
-      cv_email    TYPE csequence.
 ENDINTERFACE.

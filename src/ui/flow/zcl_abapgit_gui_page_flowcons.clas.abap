@@ -51,12 +51,11 @@ CLASS zcl_abapgit_gui_page_flowcons DEFINITION
       RAISING
         zcx_abapgit_exception.
 
-
 ENDCLASS.
 
 
 
-CLASS ZCL_ABAPGIT_GUI_PAGE_FLOWCONS IMPLEMENTATION.
+CLASS zcl_abapgit_gui_page_flowcons IMPLEMENTATION.
 
   METHOD constructor.
     super->constructor( ).
@@ -74,7 +73,7 @@ CLASS ZCL_ABAPGIT_GUI_PAGE_FLOWCONS IMPLEMENTATION.
     DATA ls_file        LIKE LINE OF ms_consolidate-missing_remote.
     DATA lv_package     TYPE devclass.
     DATA ls_item        TYPE zif_abapgit_definitions=>ty_item.
-    DATA lt_local       TYPE zif_abapgit_definitions=>ty_files_item_tt.
+    DATA lt_local       TYPE zif_abapgit_flow_logic=>ty_local_files.
     DATA ls_local       LIKE LINE OF lt_local.
     DATA lo_filter      TYPE REF TO zcl_abapgit_object_filter_obj.
     DATA lo_dot         TYPE REF TO zcl_abapgit_dot_abapgit.
@@ -180,7 +179,8 @@ CLASS ZCL_ABAPGIT_GUI_PAGE_FLOWCONS IMPLEMENTATION.
 
     ls_comment-committer-name  = 'consolidate'.
     ls_comment-committer-email = 'consolidate@localhost'.
-    ls_comment-comment         = |Consolidate { sy-datum DATE = ISO } { sy-uzeit TIME = ISO }|.
+    ls_comment-comment         = |Consolidate { sy-datum DATE = ISO } { sy-uzeit TIME = ISO }\n| &&
+      |User: { sy-uname }|.
 
     INSERT iv_sha1 INTO TABLE lt_sha1.
     lt_objects = zcl_abapgit_git_factory=>get_v2_porcelain( )->list_no_blobs_multi(
@@ -286,6 +286,11 @@ CLASS ZCL_ABAPGIT_GUI_PAGE_FLOWCONS IMPLEMENTATION.
     LOOP AT ms_consolidate-success INTO lv_text.
       ri_html->add( zcl_abapgit_gui_chunk_lib=>render_success( lv_text ) ).
     ENDLOOP.
+
+    IF lines( ms_consolidate-missing_remote ) = 0
+        AND lines( ms_consolidate-only_remote ) = 0.
+      ri_html->add( zcl_abapgit_gui_chunk_lib=>render_success( 'Everything consolidated' ) ).
+    ENDIF.
 
     IF lines( ms_consolidate-missing_remote ) > 0.
       ri_html->add( '<h2>Missing Remote Files</h2>' ).

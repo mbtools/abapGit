@@ -181,6 +181,7 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
           ls_class_key             TYPE seoclskey,
           lt_attributes            TYPE zif_abapgit_oo_object_fnc=>ty_obj_attribute_tt.
 
+    FIELD-SYMBOLS <lv_simple> TYPE simple.
 
     lt_source = mo_files->read_abap( ).
 
@@ -204,6 +205,11 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
 
     ii_xml->read( EXPORTING iv_name = 'VSEOCLASS'
                   CHANGING  cg_data = ls_vseoclass ).
+
+    ASSIGN COMPONENT 'RELEASE' OF STRUCTURE ls_vseoclass TO <lv_simple>.
+    IF sy-subrc = 0 AND <lv_simple> CA sy-abcde.
+      zcx_abapgit_exception=>raise( |Invalid value for field RELEASE: { <lv_simple> }| ).
+    ENDIF.
 
     set_abap_language_version( CHANGING cv_abap_language_version = ls_vseoclass-unicode ).
 
@@ -398,6 +404,8 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
     lt_tpool = read_tpool( lt_tpool_ext ).
 
     IF lines( lt_tpool ) = 0.
+      " Remove text symbols that exist only in the system
+      DELETE TEXTPOOL mv_classpool_name LANGUAGE mv_language STATE 'A'.
       RETURN.
     ENDIF.
 
@@ -447,7 +455,7 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
 
     FIELD-SYMBOLS <lv_source> LIKE LINE OF ct_source.
 
-    FIND REGEX '^\s*INTERFACES(:| )\s*' && iv_from_interface && '\s*.' IN TABLE ct_source MATCH LINE lv_tabix.
+    FIND REGEX '^\s*INTERFACES(:| )\s*' && iv_from_interface && '\s*.' IN TABLE ct_source MATCH LINE lv_tabix ##REGEX_POSIX.
     IF sy-subrc = 0.
       READ TABLE ct_source ASSIGNING <lv_source> INDEX lv_tabix.
       ASSERT sy-subrc = 0.
@@ -601,11 +609,13 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
 
   METHOD serialize_docu.
 
-    DATA: lt_lines      TYPE tlinetab,
-          lv_object     TYPE dokhl-object,
-          lv_langu      TYPE sy-langu,
-          lt_i18n_lines TYPE zif_abapgit_lang_definitions=>ty_i18n_lines,
-          ls_i18n_lines TYPE zif_abapgit_lang_definitions=>ty_i18n_line.
+    DATA: lt_lines        TYPE tlinetab,
+          lv_object       TYPE dokhl-object,
+          lv_langu        TYPE sy-langu,
+          lt_i18n_lines   TYPE zif_abapgit_lang_definitions=>ty_i18n_lines,
+          ls_i18n_lines   TYPE zif_abapgit_lang_definitions=>ty_i18n_line,
+          lt_longtext_ids TYPE zif_abapgit_longtexts=>ty_longtext_ids,
+          ls_longtext_id  LIKE LINE OF lt_longtext_ids.
 
     lv_object = iv_clsname.
 
@@ -613,10 +623,9 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
       iv_id          = c_longtext_id-class
       iv_object_name = lv_object
       iv_language    = mv_language ).
-    IF lines( lt_lines ) > 0.
-      ii_xml->add( iv_name = 'LINES'
-                   ig_data = lt_lines ).
-    ENDIF.
+
+    ii_xml->add( iv_name = 'LINES'
+                 ig_data = lt_lines ).
 
     IF mo_i18n_params->ms_params-main_language_only = abap_true.
       RETURN.
@@ -638,30 +647,28 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
 
     ENDLOOP.
 
-    IF lines( lt_i18n_lines ) > 0.
-      ii_xml->add( iv_name = 'I18N_LINES'
-                   ig_data = lt_i18n_lines ).
-    ENDIF.
+    ii_xml->add( iv_name = 'I18N_LINES'
+                 ig_data = lt_i18n_lines ).
 
-    serialize_longtexts(
-      ii_xml           = ii_xml
-      iv_longtext_name = c_longtext_name-attributes
-      iv_longtext_id   = c_longtext_id-attributes ).
+    ls_longtext_id-id   = c_longtext_id-attributes.
+    ls_longtext_id-name = c_longtext_name-attributes.
+    APPEND ls_longtext_id TO lt_longtext_ids.
 
-    serialize_longtexts(
-      ii_xml           = ii_xml
-      iv_longtext_name = c_longtext_name-methods
-      iv_longtext_id   = c_longtext_id-methods ).
+    ls_longtext_id-id   = c_longtext_id-methods.
+    ls_longtext_id-name = c_longtext_name-methods.
+    APPEND ls_longtext_id TO lt_longtext_ids.
 
-    serialize_longtexts(
-      ii_xml           = ii_xml
-      iv_longtext_name = c_longtext_name-events
-      iv_longtext_id   = c_longtext_id-events ).
+    ls_longtext_id-id   = c_longtext_id-events.
+    ls_longtext_id-name = c_longtext_name-events.
+    APPEND ls_longtext_id TO lt_longtext_ids.
 
-    serialize_longtexts(
-      ii_xml           = ii_xml
-      iv_longtext_name = c_longtext_name-types
-      iv_longtext_id   = c_longtext_id-types ).
+    ls_longtext_id-id   = c_longtext_id-types.
+    ls_longtext_id-name = c_longtext_name-types.
+    APPEND ls_longtext_id TO lt_longtext_ids.
+
+    serialize_longtexts_multiple(
+      ii_xml          = ii_xml
+      it_longtext_ids = lt_longtext_ids ).
 
   ENDMETHOD.
 
@@ -737,10 +744,8 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
 
     ENDLOOP.
 
-    IF lines( lt_i18n_tpool ) > 0.
-      ii_xml->add( iv_name = 'I18N_TPOOL'
-                   ig_data = lt_i18n_tpool ).
-    ENDIF.
+    ii_xml->add( iv_name = 'I18N_TPOOL'
+                 ig_data = lt_i18n_tpool ).
 
   ENDMETHOD.
 
@@ -777,8 +782,7 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
     ENDIF.
 
     " Table d010tinf stores info. on languages in which program is maintained
-    " Select all active translations of program texts
-    " Skip main language - it was already serialized
+    " Select all active languages of program texts, including main language
     lt_language_filter = mo_i18n_params->build_language_filter( ).
 
     SELECT DISTINCT language
@@ -786,16 +790,19 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
       FROM d010tinf
       WHERE r3state  = 'A'
         AND prog     = mv_classpool_name
-        AND language IN lt_language_filter
-        AND language <> mv_language
+        AND ( language IN lt_language_filter OR language = mv_language )
       ORDER BY language.
 
     ii_xml->add( iv_name = 'VSEOCLASS'
                  ig_data = ls_vseoclass ).
 
-    lt_tpool = serialize_tpool(
-      ii_xml     = ii_xml
-      iv_clsname = ls_clskey-clsname ).
+    READ TABLE lt_langu_additional WITH KEY table_line = mv_language TRANSPORTING NO FIELDS.
+    IF sy-subrc = 0.
+      DELETE lt_langu_additional INDEX sy-tabix.
+      lt_tpool = serialize_tpool(
+        ii_xml     = ii_xml
+        iv_clsname = ls_clskey-clsname ).
+    ENDIF.
 
     IF mo_i18n_params->is_lxe_applicable( ) = abap_false.
       serialize_tpool_i18n(

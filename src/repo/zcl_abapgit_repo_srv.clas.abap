@@ -18,22 +18,10 @@ CLASS zcl_abapgit_repo_srv DEFINITION
   PROTECTED SECTION.
   PRIVATE SECTION.
 
-    CONSTANTS c_main_branch TYPE string VALUE 'main'.
-
     CLASS-DATA gi_ref TYPE REF TO zif_abapgit_repo_srv .
     DATA mv_init TYPE abap_bool.
     DATA mv_only_favorites TYPE abap_bool.
     DATA mt_list TYPE zif_abapgit_repo_srv=>ty_repo_list .
-
-    METHODS create_initial_branch
-      IMPORTING
-        !iv_url         TYPE string
-        !iv_readme      TYPE string OPTIONAL
-        !iv_branch_name TYPE string DEFAULT c_main_branch
-      RETURNING
-        VALUE(rv_name)  TYPE string
-      RAISING
-        zcx_abapgit_exception.
 
     METHODS determine_branch_name
       IMPORTING
@@ -107,15 +95,6 @@ CLASS zcl_abapgit_repo_srv IMPLEMENTATION.
 
     ii_repo->bind_listener( me ).
     APPEND ii_repo TO mt_list.
-
-  ENDMETHOD.
-
-
-  METHOD create_initial_branch.
-
-    rv_name = zcl_abapgit_pr_enumerator=>new( iv_url )->create_initial_branch(
-      iv_readme      = iv_readme
-      iv_branch_name = iv_branch_name ).
 
   ENDMETHOD.
 
@@ -349,6 +328,7 @@ CLASS zcl_abapgit_repo_srv IMPLEMENTATION.
 
     zcl_abapgit_persist_factory=>get_repo( )->delete( ii_repo->get_key( ) ).
     zcl_abapgit_persist_factory=>get_repo_cs( )->delete( ii_repo->get_key( ) ).
+    zcl_abapgit_persist_factory=>get_repo_data( )->delete( ii_repo->get_key( ) ).
 
     " If favorite, remove it
     IF zcl_abapgit_persist_factory=>get_user( )->is_favorite_repo( ii_repo->get_key( ) ) = abap_true.
@@ -628,7 +608,8 @@ CLASS zcl_abapgit_repo_srv IMPLEMENTATION.
           lv_branch_name LIKE iv_branch_name,
           lv_key         TYPE zif_abapgit_persistence=>ty_repo-key,
           lo_dot_abapgit TYPE REF TO zcl_abapgit_dot_abapgit,
-          lv_url         TYPE string.
+          lv_url         TYPE string,
+          lx_error       TYPE REF TO zcx_abapgit_exception.
 
 
     ASSERT NOT iv_url IS INITIAL
@@ -652,11 +633,7 @@ CLASS zcl_abapgit_repo_srv IMPLEMENTATION.
 
     " New repos without any commits do not have a branch yet
     IF lv_branch_name IS INITIAL.
-      lv_branch_name = create_initial_branch( lv_url ).
-
-      lv_branch_name = determine_branch_name(
-        iv_name = lv_branch_name
-        iv_url  = lv_url ).
+      zcx_abapgit_exception=>raise( 'Repository is empty' ).
     ENDIF.
 
     " Repo Settings
@@ -690,8 +667,17 @@ CLASS zcl_abapgit_repo_srv IMPLEMENTATION.
 
     ri_repo->set_local_settings( ls_repo-local_settings ).
 
-    ri_repo->refresh( ).
-    ri_repo->find_remote_dot_abapgit( ).
+    " First access to the remote (e.g. login) happens here. If it fails,
+    " remove the repo again so no orphaned entry is left behind. The HTTP call
+    " already committed the insert, so the delete must be committed as well
+    TRY.
+        ri_repo->refresh( ).
+        ri_repo->find_remote_dot_abapgit( ).
+      CATCH zcx_abapgit_exception INTO lx_error.
+        zif_abapgit_repo_srv~delete( ri_repo ).
+        COMMIT WORK.
+        RAISE EXCEPTION lx_error.
+    ENDTRY.
 
   ENDMETHOD.
 
@@ -735,20 +721,56 @@ CLASS zcl_abapgit_repo_srv IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD zif_abapgit_repo_srv~reload.
+
+    DATA li_repo TYPE REF TO zif_abapgit_repo.
+    DATA li_old TYPE REF TO zif_abapgit_repo.
+    DATA ls_repo TYPE zif_abapgit_persistence=>ty_repo.
+    DATA ls_meta TYPE zif_abapgit_persistence=>ty_repo_xml.
+
+    li_repo = zif_abapgit_repo_srv~get( iv_key ).
+
+    TRY.
+        ls_repo = zcl_abapgit_persist_factory=>get_repo( )->read( iv_key ).
+      CATCH zcx_abapgit_not_found.
+        zcx_abapgit_exception=>raise( |Repository not found in database. Key: REPO, { iv_key }| ).
+    ENDTRY.
+
+    " Metadata can be changed outside of this session, e.g. branch switched via API
+    IF ls_repo <> li_repo->ms_data.
+      li_old = li_repo.
+      MOVE-CORRESPONDING ls_repo TO ls_meta.
+      reinstantiate_repo(
+        iv_key  = iv_key
+        is_meta = ls_meta ).
+      li_repo = zif_abapgit_repo_srv~get( iv_key ).
+
+      " Offline repos have no remote to fetch from, keep the imported files
+      IF li_old->is_offline( ) = abap_true AND li_repo->is_offline( ) = abap_true.
+        li_repo->set_files_remote( li_old->get_files_remote( ) ).
+      ENDIF.
+    ENDIF.
+
+    ri_repo = li_repo.
+
+  ENDMETHOD.
+
+
   METHOD zif_abapgit_repo_srv~validate_package.
 
-    DATA: lv_as4user TYPE usnam,
+    DATA: li_package TYPE REF TO zif_abapgit_sap_package,
           li_repo    TYPE REF TO zif_abapgit_repo,
           lv_reason  TYPE string.
 
-    zcl_abapgit_factory=>get_sap_package( iv_package )->validate_name( ).
+    li_package = zcl_abapgit_factory=>get_sap_package( iv_package ).
+    li_package->validate_name( ).
 
-    " Check if package owned by SAP is allowed (new packages are ok, since they are created automatically)
-    lv_as4user = zcl_abapgit_factory=>get_sap_package( iv_package )->read_responsible( ).
-
-    IF sy-subrc = 0 AND lv_as4user = 'SAP' AND
-      zcl_abapgit_factory=>get_environment( )->is_sap_object_allowed( ) = abap_false.
-      zcx_abapgit_exception=>raise( |Package { iv_package } not allowed, responsible user = 'SAP'| ).
+    IF zcl_abapgit_factory=>get_environment( )->is_sap_object_allowed( ) = abap_false.
+      IF li_package->read_responsible( ) = 'SAP'.
+        zcx_abapgit_exception=>raise( |Package { iv_package } not allowed, responsible user = 'SAP'| ).
+      ELSEIF li_package->read_namespace( ) CP '/0SAP*/'.
+        zcx_abapgit_exception=>raise( |Package { iv_package } not allowed, namespace = '/0SAP/'| ).
+      ENDIF.
     ENDIF.
 
     " Check if package is already used in another repo

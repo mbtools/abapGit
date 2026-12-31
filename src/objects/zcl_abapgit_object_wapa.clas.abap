@@ -76,7 +76,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
         author_not_existing     = 5
         action_cancelled        = 6
         error_occured           = 7
-        invalid_parameter       = 8 ).
+        invalid_parameter       = 8
+        OTHERS                  = 9 ).
 
     IF sy-subrc <> 0.
       zcx_abapgit_exception=>raise( |WAPA - error from create_new: { sy-subrc }| ).
@@ -102,19 +103,37 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
 
   METHOD create_new_page.
 
+    DATA lv_exc TYPE string.
+
     cl_o2_api_pages=>create_new_page(
       EXPORTING
-        p_pageattrs = is_page_attributes
+        p_pageattrs           = is_page_attributes
       IMPORTING
-        p_page      = ro_page
+        p_page                = ro_page
       EXCEPTIONS
         object_already_exists = 1
         invalid_name          = 2
         error_occured         = 3
         o2appl_not_existing   = 4
         OTHERS                = 5 ).
+
     IF sy-subrc <> 0.
-      zcx_abapgit_exception=>raise( |Error { sy-subrc } from CL_O2_API_PAGES=>CREATE_NEW_PAGE| ).
+      CASE sy-subrc.
+        WHEN 1.
+          lv_exc = 'object_already_exists'.
+        WHEN 2.
+          lv_exc = 'invalid_name'.
+        WHEN 3.
+          lv_exc = 'error_occured'.
+        WHEN 4.
+          lv_exc = 'o2appl_not_existing'.
+        WHEN OTHERS.
+          lv_exc = 'unknown_error'.
+      ENDCASE.
+      zcx_abapgit_exception=>raise(
+        |CL_O2_API_PAGES=>CREATE_NEW_PAGE sy-subrc={ sy-subrc } ({ lv_exc })|
+        && | page='{ is_page_attributes-pagename }' pagekey='{ is_page_attributes-pagekey }'|
+        && | applname='{ is_page_attributes-applname }'| ).
     ENDIF.
 
   ENDMETHOD.
@@ -141,7 +160,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
             p_pagekey           = ls_pagekey
           EXCEPTIONS
             object_not_existing = 1
-            error_occured       = 2 ).
+            error_occured       = 2
+            OTHERS              = 3 ).
 
         IF sy-subrc <> 0.
           zcx_abapgit_exception=>raise( |Error { sy-subrc } from CL_O2_PAGE=>DELETE_PAGE_FOR_APPLICATION| ).
@@ -161,7 +181,7 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
 
     io_page->get_page(
       IMPORTING
-        p_content = lt_content
+        p_content    = lt_content
       EXCEPTIONS
         invalid_call = 1
         page_deleted = 2
@@ -208,7 +228,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
           p_ev_handler = rs_page-event_handlers
         EXCEPTIONS
           page_deleted = 1
-          invalid_call = 2 ).
+          invalid_call = 2
+          OTHERS       = 3 ).
       ASSERT sy-subrc = 0.
 
       lo_page->get_parameters(
@@ -314,7 +335,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
       EXCEPTIONS
         object_not_existing = 1
         permission_failure  = 2
-        error_occured       = 3 ).
+        error_occured       = 3
+        OTHERS              = 4 ).
     ASSERT sy-subrc = 0.
 
     lo_bsp->set_changeable(
@@ -338,7 +360,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
           p_pagekey           = ls_pagekey
         EXCEPTIONS
           object_not_existing = 1
-          error_occured       = 2 ).
+          error_occured       = 2
+          OTHERS              = 3 ).
       ASSERT sy-subrc = 0.
     ENDLOOP.
 
@@ -361,7 +384,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
           p_pagekey           = ls_pagekey
         EXCEPTIONS
           object_not_existing = 1
-          error_occured       = 2 ).
+          error_occured       = 2
+          OTHERS              = 3 ).
       ASSERT sy-subrc = 0.
     ENDLOOP.
 
@@ -407,13 +431,19 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
           lt_local_pages    TYPE o2pagelist.
 
     FIELD-SYMBOLS: <ls_remote_page> LIKE LINE OF lt_pages_info.
+    FIELD-SYMBOLS <lv_abap_language_version> TYPE uccheck.
 
     io_xml->read( EXPORTING iv_name = 'ATTRIBUTES'
-                  CHANGING cg_data = ls_attributes ).
+                  CHANGING  cg_data = ls_attributes ).
     io_xml->read( EXPORTING iv_name = 'NAVGRAPH'
-                  CHANGING cg_data = lt_navgraph ).
+                  CHANGING  cg_data = lt_navgraph ).
     io_xml->read( EXPORTING iv_name = 'PAGES'
-                  CHANGING cg_data = lt_pages_info ).
+                  CHANGING  cg_data = lt_pages_info ).
+
+    ASSIGN COMPONENT 'ABAP_LANGUAGE_VERSION' OF STRUCTURE ls_attributes TO <lv_abap_language_version>.
+    IF sy-subrc = 0.
+      set_abap_language_version( CHANGING cv_abap_language_version = <lv_abap_language_version> ).
+    ENDIF.
 
     ls_attributes-devclass = iv_package.
 
@@ -457,18 +487,18 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
 
       cl_o2_api_pages=>load(
         EXPORTING
-          p_pagekey             = ls_pagekey
+          p_pagekey            = ls_pagekey
         IMPORTING
-          p_page                = lo_page
+          p_page               = lo_page
         EXCEPTIONS
-          object_not_existing   = 1
-          version_not_existing  = 2
-          OTHERS                = 3 ).
+          object_not_existing  = 1
+          version_not_existing = 2
+          OTHERS               = 3 ).
 
       CASE sy-subrc.
         WHEN 0.
 
-          ls_local_page = read_page( is_page = <ls_remote_page>-attributes
+          ls_local_page = read_page( is_page         = <ls_remote_page>-attributes
                                      iv_no_files_add = abap_true ).
 
         WHEN 1.
@@ -543,7 +573,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
       EXCEPTIONS
         object_not_existing = 1
         permission_failure  = 2
-        error_occured       = 3 ).
+        error_occured       = 3
+        OTHERS              = 4 ).
     rv_bool = boolc( sy-subrc = 0 ).
 
   ENDMETHOD.
@@ -606,6 +637,7 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
           lo_bsp        TYPE REF TO cl_o2_api_application.
 
     FIELD-SYMBOLS: <ls_page> LIKE LINE OF lt_pages.
+    FIELD-SYMBOLS <lv_abap_language_version> TYPE uccheck.
 
     lv_name = ms_item-obj_name.
 
@@ -617,7 +649,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
       EXCEPTIONS
         object_not_existing = 1
         permission_failure  = 2
-        error_occured       = 3 ).
+        error_occured       = 3
+        OTHERS              = 4 ).
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.
@@ -633,6 +666,11 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
            ls_attributes-changedby,
            ls_attributes-changedon,
            ls_attributes-devclass.
+
+    ASSIGN COMPONENT 'ABAP_LANGUAGE_VERSION' OF STRUCTURE ls_attributes TO <lv_abap_language_version>.
+    IF sy-subrc = 0.
+      clear_abap_language_version( CHANGING cv_abap_language_version = <lv_abap_language_version> ).
+    ENDIF.
 
     io_xml->add( iv_name = 'ATTRIBUTES'
                  ig_data = ls_attributes ).
@@ -661,11 +699,11 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
                  ig_data = lt_pages_info ).
 
     zcl_abapgit_sotr_handler=>read_sotr(
-      iv_pgmid    = 'LIMU'
-      iv_object   = 'WAPP'
-      iv_obj_name = ms_item-obj_name
+      iv_pgmid       = 'LIMU'
+      iv_object      = 'WAPP'
+      iv_obj_name    = ms_item-obj_name
       io_i18n_params = mo_i18n_params
-      io_xml      = io_xml ).
+      io_xml         = io_xml ).
 
   ENDMETHOD.
 ENDCLASS.

@@ -110,7 +110,7 @@ CLASS lcl_data IMPLEMENTATION.
     ls_main-display_name = zif_abapgit_flow_logic=>c_main.
 
     ls_file-filename = c_filename.
-    ls_file-data = '001122333'.
+    ls_file-data = '00112233'.
     INSERT ls_file INTO TABLE ls_main-files.
 
     INSERT ls_main INTO TABLE mt_branches.
@@ -212,6 +212,9 @@ CLASS lcl_cts IMPLEMENTATION.
   METHOD constructor.
     mo_data = io_data.
   ENDMETHOD.
+  METHOD zif_abapgit_cts_api~read_request_and_tasks.
+    RETURN. " todo, implement method
+  ENDMETHOD.
   METHOD zif_abapgit_cts_api~confirm_transport_messages.
     RETURN. " todo, implement method
   ENDMETHOD.
@@ -245,6 +248,9 @@ CLASS lcl_cts IMPLEMENTATION.
   METHOD zif_abapgit_cts_api~read_description.
     RETURN. " todo, implement method
   ENDMETHOD.
+  METHOD zif_abapgit_cts_api~read_creation_dates.
+    RETURN. " todo, implement method
+  ENDMETHOD.
   METHOD zif_abapgit_cts_api~read_user.
     RETURN. " todo, implement method
   ENDMETHOD.
@@ -253,6 +259,9 @@ CLASS lcl_cts IMPLEMENTATION.
   ENDMETHOD.
   METHOD zif_abapgit_cts_api~change_transport_type.
     RETURN. " todo, implement method
+  ENDMETHOD.
+  METHOD zif_abapgit_cts_api~is_object_type_customizing.
+    RETURN.
   ENDMETHOD.
 ENDCLASS.
 
@@ -310,10 +319,13 @@ CLASS lcl_gitv2 IMPLEMENTATION.
   METHOD zif_abapgit_gitv2_porcelain~list_no_blobs_multi.
     rt_objects = mo_data->list_no_blobs_multi( ).
   ENDMETHOD.
-  METHOD zif_abapgit_gitv2_porcelain~commits_last_year.
+  METHOD zif_abapgit_gitv2_porcelain~commits_last_days.
     RETURN.
   ENDMETHOD.
   METHOD zif_abapgit_gitv2_porcelain~fetch_blob.
+    RETURN.
+  ENDMETHOD.
+  METHOD zif_abapgit_gitv2_porcelain~fetch_blobs.
     RETURN.
   ENDMETHOD.
 ENDCLASS.
@@ -325,6 +337,9 @@ ENDCLASS.
 
 CLASS lcl_sap_package IMPLEMENTATION.
   METHOD zif_abapgit_sap_package~get.
+    RETURN.
+  ENDMETHOD.
+  METHOD zif_abapgit_sap_package~check_object_type.
     RETURN.
   ENDMETHOD.
   METHOD zif_abapgit_sap_package~validate_name.
@@ -351,6 +366,11 @@ CLASS lcl_sap_package IMPLEMENTATION.
   METHOD zif_abapgit_sap_package~read_responsible.
     RETURN.
   ENDMETHOD.
+
+  METHOD zif_abapgit_sap_package~read_namespace.
+    RETURN.
+  ENDMETHOD.
+
   METHOD zif_abapgit_sap_package~create_child.
     RETURN.
   ENDMETHOD.
@@ -366,15 +386,23 @@ CLASS lcl_sap_package IMPLEMENTATION.
   METHOD zif_abapgit_sap_package~get_default_transport_layer.
     RETURN.
   ENDMETHOD.
+  METHOD zif_abapgit_sap_package~update_tree.
+    RETURN.
+  ENDMETHOD.
 ENDCLASS.
 
 CLASS lcl_repo DEFINITION FINAL.
   PUBLIC SECTION.
     INTERFACES zif_abapgit_repo.
     INTERFACES zif_abapgit_repo_online.
+    CLASS-DATA gv_refresh_count TYPE i.
+    METHODS constructor.
 ENDCLASS.
 
 CLASS lcl_repo IMPLEMENTATION.
+  METHOD constructor.
+    CLEAR gv_refresh_count.
+  ENDMETHOD.
   METHOD zif_abapgit_repo~get_key.
     RETURN.
   ENDMETHOD.
@@ -403,7 +431,7 @@ CLASS lcl_repo IMPLEMENTATION.
     RETURN.
   ENDMETHOD.
   METHOD zif_abapgit_repo~refresh.
-    RETURN.
+    gv_refresh_count = gv_refresh_count + 1.
   ENDMETHOD.
   METHOD zif_abapgit_repo~get_dot_abapgit.
     DATA ls_data TYPE zif_abapgit_dot_abapgit=>ty_dot_abapgit.
@@ -445,9 +473,6 @@ CLASS lcl_repo IMPLEMENTATION.
   METHOD zif_abapgit_repo~set_files_remote.
     RETURN.
   ENDMETHOD.
-  METHOD zif_abapgit_repo~get_unsupported_objects_local.
-    RETURN.
-  ENDMETHOD.
   METHOD zif_abapgit_repo~set_local_settings.
     RETURN.
   ENDMETHOD.
@@ -464,9 +489,6 @@ CLASS lcl_repo IMPLEMENTATION.
     RETURN.
   ENDMETHOD.
   METHOD zif_abapgit_repo~bind_listener.
-    RETURN.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo~remove_ignored_files.
     RETURN.
   ENDMETHOD.
   METHOD zif_abapgit_repo_online~get_url.
@@ -566,6 +588,10 @@ CLASS lcl_repo_srv IMPLEMENTATION.
   METHOD zif_abapgit_repo_srv~get_label_list.
     RETURN.
   ENDMETHOD.
+
+  METHOD zif_abapgit_repo_srv~reload.
+    RETURN.
+  ENDMETHOD.
 ENDCLASS.
 
 CLASS lcl_tadir DEFINITION FINAL.
@@ -607,6 +633,7 @@ CLASS ltcl_flow_logic DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHORT 
     METHODS only_branch FOR TESTING RAISING cx_static_check.
     METHODS only_transport FOR TESTING RAISING cx_static_check.
     METHODS branch_and_transport FOR TESTING RAISING cx_static_check.
+    METHODS refresh_repositories FOR TESTING RAISING cx_static_check.
 
   PRIVATE SECTION.
     METHODS inject
@@ -731,6 +758,18 @@ CLASS ltcl_flow_logic IMPLEMENTATION.
 
     " todo, cl_abap_unit_assert=>assert_not_initial( ls_feature-transport-trkorr ).
     " todo, cl_abap_unit_assert=>assert_not_initial( ls_feature-branch-display_name ).
+  ENDMETHOD.
+
+  METHOD refresh_repositories.
+
+    inject( ).
+
+    zcl_abapgit_flow_logic=>get( ).
+
+    cl_abap_unit_assert=>assert_equals(
+      act = lcl_repo=>gv_refresh_count
+      exp = 1 ).
+
   ENDMETHOD.
 
 ENDCLASS.

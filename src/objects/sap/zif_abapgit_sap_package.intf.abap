@@ -7,12 +7,14 @@ INTERFACE zif_abapgit_sap_package
 
   TYPES: BEGIN OF ty_create,
            devclass  TYPE devclass,
+           korrflag  TYPE abap_bool,
            dlvunit   TYPE tdevc-dlvunit,
            component TYPE c LENGTH 20,
            ctext     TYPE c LENGTH 60,
            parentcl  TYPE devclass,
            pdevclass TYPE c LENGTH 4,
            as4user   TYPE usnam,
+           packkind  TYPE uccheck, " ABAP language version
          END OF ty_create.
 
   METHODS get
@@ -29,6 +31,8 @@ INTERFACE zif_abapgit_sap_package
     RAISING
       zcx_abapgit_exception .
   METHODS create_local
+    IMPORTING
+      iv_abap_language_version TYPE uccheck
     RAISING
       zcx_abapgit_exception .
   METHODS list_subpackages
@@ -50,6 +54,9 @@ INTERFACE zif_abapgit_sap_package
   METHODS read_responsible
     RETURNING
       VALUE(rv_responsible) TYPE usnam.
+  METHODS read_namespace
+    RETURNING
+      VALUE(rv_namespace) TYPE namespace.
   METHODS create_child
     IMPORTING
       !iv_child TYPE devclass
@@ -72,5 +79,13 @@ INTERFACE zif_abapgit_sap_package
     RETURNING
       VALUE(rv_transport_layer) TYPE devlayer
     RAISING
-       zcx_abapgit_exception.
+      zcx_abapgit_exception.
+  METHODS check_object_type
+    IMPORTING
+      iv_obj_type TYPE tadir-object
+    RAISING
+      zcx_abapgit_exception.
+  METHODS update_tree
+    RAISING
+      zcx_abapgit_exception .
 ENDINTERFACE.

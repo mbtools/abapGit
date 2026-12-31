@@ -7,7 +7,7 @@ ENDCLASS.
 
 
 
-CLASS ZCL_ABAPGIT_OBJECT_ENSC IMPLEMENTATION.
+CLASS zcl_abapgit_object_ensc IMPLEMENTATION.
 
 
   METHOD zif_abapgit_object~changed_by.
@@ -88,7 +88,8 @@ CLASS ZCL_ABAPGIT_OBJECT_ENSC IMPLEMENTATION.
 
     IF zif_abapgit_object~exists( ) = abap_true.
       zif_abapgit_object~delete( iv_package   = iv_package
-                                 iv_transport = iv_transport ).
+                                 iv_transport = iv_transport
+                                 ii_log       = ii_log ).
     ENDIF.
 
     lv_package = iv_package.
@@ -134,18 +135,14 @@ CLASS ZCL_ABAPGIT_OBJECT_ENSC IMPLEMENTATION.
 
   METHOD zif_abapgit_object~exists.
 
-    DATA: lv_spot_name TYPE enhspotcompositename.
-
-
-    lv_spot_name = ms_item-obj_name.
+    DATA lv_name TYPE c LENGTH 40.
 
     TRY.
-        cl_enh_factory=>get_enhancement_spot_comp(
-          lock     = ''
-          run_dark = abap_true
-          name     = lv_spot_name ).
-        rv_bool = abap_true.
-      CATCH cx_enh_root.
+        SELECT SINGLE enhspotcomposite FROM ('ENHSPOTCOMPHEAD') INTO lv_name
+          WHERE enhspotcomposite = ms_item-obj_name
+            AND version IN ('A', 'I').
+        rv_bool = boolc( sy-subrc = 0 ).
+      CATCH cx_sy_dynamic_osql_semantics.
         rv_bool = abap_false.
     ENDTRY.
 

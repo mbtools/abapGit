@@ -177,8 +177,6 @@ CLASS zcl_abapgit_git_branch_list IMPLEMENTATION.
       ELSEIF sy-tabix > 1 AND strlen( lv_data ) > 45.
         lv_hash = lv_data+4.
         lv_name = lv_data+45.
-      ELSEIF sy-tabix = 1 AND strlen( lv_data ) = 8 AND lv_data(8) = '00000000'.
-        zcx_abapgit_exception=>raise( 'No branches, create branch manually by adding file' ).
       ELSE.
         CONTINUE.
       ENDIF.
@@ -206,7 +204,7 @@ CLASS zcl_abapgit_git_branch_list IMPLEMENTATION.
     DATA: ls_match    TYPE match_result,
           ls_submatch LIKE LINE OF ls_match-submatches.
 
-    FIND FIRST OCCURRENCE OF REGEX '\ssymref=HEAD:([^\s]+)' IN iv_data RESULTS ls_match.
+    FIND FIRST OCCURRENCE OF REGEX '\ssymref=HEAD:([^\s]+)' IN iv_data RESULTS ls_match ##REGEX_POSIX.
     READ TABLE ls_match-submatches INTO ls_submatch INDEX 1.
     IF sy-subrc IS INITIAL.
       rv_head_symref = iv_data+ls_submatch-offset(ls_submatch-length).
