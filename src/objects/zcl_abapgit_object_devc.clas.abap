@@ -149,11 +149,14 @@ CLASS zcl_abapgit_object_devc IMPLEMENTATION.
   METHOD is_local.
 
     DATA lv_dlvunit TYPE tdevc-dlvunit.
+    DATA lv_comp_type TYPE c LENGTH 1.
 
     SELECT SINGLE dlvunit FROM tdevc INTO lv_dlvunit
         WHERE devclass = iv_package_name AND intsys <> 'SAP'.
-    IF sy-subrc = 0 AND lv_dlvunit = 'LOCAL'.
-      rv_is_local = abap_true.
+    IF sy-subrc = 0.
+      " Look up type of software component (typically LOCAL or ZLOCAL but others are possible)
+      SELECT SINGLE comp_type FROM cvers INTO lv_comp_type WHERE component = lv_dlvunit.
+      rv_is_local = boolc( sy-subrc = 0 AND lv_comp_type CA 'LJZ' ).
     ENDIF.
 
   ENDMETHOD.
@@ -216,9 +219,11 @@ CLASS zcl_abapgit_object_devc IMPLEMENTATION.
       ls_item-obj_name = ls_tadir-obj_name.
 
       IF zcl_abapgit_objects=>exists( ls_item ) = abap_false.
+        " Ignore errors since objects might be locked in unreleased transport (TR022)
         zcl_abapgit_factory=>get_tadir( )->delete_single(
-          iv_object    = ls_tadir-object
-          iv_obj_name  = ls_tadir-obj_name ).
+          iv_object   = ls_tadir-object
+          iv_obj_name = ls_tadir-obj_name
+          iv_no_throw = abap_true ).
       ENDIF.
     ENDLOOP.
 
@@ -410,7 +415,7 @@ CLASS zcl_abapgit_object_devc IMPLEMENTATION.
         EXCEPTIONS
           object_not_changeable = 1
           object_invalid        = 2
-*          deletion_not_allowed  = 3 downport, does not exist in 7.30
+*         deletion_not_allowed  = 3 downport, does not exist in 7.30
           intern_err            = 4
           OTHERS                = 5 ).
       IF sy-subrc <> 0.
@@ -643,8 +648,8 @@ CLASS zcl_abapgit_object_devc IMPLEMENTATION.
           prefix_in_use              = 13
           unexpected_error           = 14
           intern_err                 = 15
-*          wrong_mainpack_value       = 16  downport, does not exist in 7.30
-*          superpackage_invalid       = 17  downport, does not exist in 7.30
+*         wrong_mainpack_value       = 16  downport, does not exist in 7.30
+*         superpackage_invalid       = 17  downport, does not exist in 7.30
           OTHERS                     = 18 ).
       IF sy-subrc <> 0.
         unlock_and_raise_error( li_package ).
@@ -676,10 +681,10 @@ CLASS zcl_abapgit_object_devc IMPLEMENTATION.
           unexpected_error           = 15
           intern_err                 = 16
           no_access                  = 17
-*          invalid_translation_depth  = 18 downport, does not exist in 7.30
-*          wrong_mainpack_value       = 19 downport, does not exist in 7.30
-*          superpackage_invalid       = 20 downport, does not exist in 7.30
-*          error_in_cts_checks        = 21 downport, does not exist in 7.31
+*         invalid_translation_depth  = 18 downport, does not exist in 7.30
+*         wrong_mainpack_value       = 19 downport, does not exist in 7.30
+*         superpackage_invalid       = 20 downport, does not exist in 7.30
+*         error_in_cts_checks        = 21 downport, does not exist in 7.31
           OTHERS                     = 22 ).
       IF sy-subrc <> 0.
         zcx_abapgit_exception=>raise_t100( ).
@@ -737,12 +742,12 @@ CLASS zcl_abapgit_object_devc IMPLEMENTATION.
     ELSE.
       cl_package_helper=>check_package_existence(
         EXPORTING
-          i_package_name          = mv_local_devclass
+          i_package_name   = mv_local_devclass
         IMPORTING
-          e_package_exists        = rv_bool
+          e_package_exists = rv_bool
         EXCEPTIONS
-          intern_err              = 1
-          OTHERS                  = 2 ).
+          intern_err       = 1
+          OTHERS           = 2 ).
       IF sy-subrc <> 0.
         zcx_abapgit_exception=>raise_t100( ).
       ENDIF.
@@ -791,7 +796,7 @@ CLASS zcl_abapgit_object_devc IMPLEMENTATION.
   METHOD zif_abapgit_object~map_filename_to_object.
 
     IF iv_item_part_of_filename <> zcl_abapgit_filename_logic=>c_package_file-obj_name.
-      zcx_abapgit_exception=>raise( |Unexpected filename for package { cs_item-obj_name }| ).
+      zcx_abapgit_exception=>raise( |Unexpected filename part for package: { iv_item_part_of_filename }| ).
     ENDIF.
 
     " Try to get a unique package name for DEVC by using the path
@@ -853,6 +858,10 @@ CLASS zcl_abapgit_object_devc IMPLEMENTATION.
 
     CLEAR: ls_package_data-devclass,
            ls_package_data-parentcl.
+
+    " Clear language fields to prevents diffs, package has to match repo language. Filled since 816
+    CLEAR: ls_package_data-language,
+           ls_package_data-masterlang.
 
     " Clear administrative data to prevent diffs
     CLEAR: ls_package_data-created_by,
@@ -947,9 +956,7 @@ CLASS zcl_abapgit_object_devc IMPLEMENTATION.
       APPEND ls_usage_data TO lt_usage_data.
     ENDLOOP.
 
-    IF lt_usage_data IS NOT INITIAL.
-      io_xml->add( iv_name = 'PERMISSION'
-                   ig_data = lt_usage_data ).
-    ENDIF.
+    io_xml->add( iv_name = 'PERMISSION'
+                 ig_data = lt_usage_data ).
   ENDMETHOD.
 ENDCLASS.

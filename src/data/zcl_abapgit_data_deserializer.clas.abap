@@ -49,6 +49,12 @@ CLASS zcl_abapgit_data_deserializer DEFINITION
       RETURNING
         VALUE(rv_transport_request) TYPE trkorr.
 
+    METHODS has_customizing_changes
+      IMPORTING
+        !it_overwrite             TYPE zif_abapgit_definitions=>ty_overwrite_tt
+      RETURNING
+        VALUE(rv_has_customizing) TYPE abap_bool.
+
     METHODS is_table_allowed_to_edit
       IMPORTING
         !is_result                TYPE zif_abapgit_data_deserializer=>ty_result
@@ -81,17 +87,21 @@ CLASS zcl_abapgit_data_deserializer IMPLEMENTATION.
 
   METHOD convert_json_to_itab.
 
-    DATA lo_ajson TYPE REF TO zcl_abapgit_ajson.
+    DATA li_ajson TYPE REF TO zif_abapgit_ajson.
     DATA lx_ajson TYPE REF TO zcx_abapgit_ajson_error.
 
     FIELD-SYMBOLS <lg_tab> TYPE ANY TABLE.
 
     ASSIGN ir_data->* TO <lg_tab>.
 
+    IF is_file-data IS INITIAL.
+      RETURN.
+    ENDIF.
+
     TRY.
-        lo_ajson = zcl_abapgit_ajson=>parse( zcl_abapgit_convert=>xstring_to_string_utf8( is_file-data ) ).
-        lo_ajson->to_abap_corresponding_only( ).
-        lo_ajson->zif_abapgit_ajson~to_abap( IMPORTING ev_container = <lg_tab> ).
+        li_ajson = zcl_abapgit_ajson=>parse( zcl_abapgit_convert=>xstring_to_string_utf8( is_file-data ) ).
+        li_ajson->to_abap_corresponding_only( ).
+        li_ajson->to_abap( IMPORTING ev_container = <lg_tab> ).
       CATCH zcx_abapgit_ajson_error INTO lx_ajson.
         zcx_abapgit_exception=>raise( lx_ajson->get_text( ) ).
     ENDTRY.
@@ -115,6 +125,22 @@ CLASS zcl_abapgit_data_deserializer IMPLEMENTATION.
         iv_transport_type    = iv_transport_type
       CHANGING
         cv_transport_request = rv_transport_request ).
+
+  ENDMETHOD.
+
+
+  METHOD has_customizing_changes.
+
+    " Only tables with changed content (listed for overwrite) can require a customizing request
+    DATA ls_overwrite LIKE LINE OF it_overwrite.
+
+    LOOP AT it_overwrite INTO ls_overwrite WHERE obj_type = zif_abapgit_data_config=>c_data_type-tabu.
+      " Table not yet in DDIC (undefined) is treated as customizing
+      IF zcl_abapgit_data_utils=>is_customizing_table( ls_overwrite-obj_name ) <> abap_false.
+        rv_has_customizing = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -207,23 +233,34 @@ CLASS zcl_abapgit_data_deserializer IMPLEMENTATION.
   METHOD read_database_table.
 
     DATA lv_where LIKE LINE OF it_where.
+    DATA lv_table TYPE string.
 
     FIELD-SYMBOLS <lg_tab> TYPE ANY TABLE.
 
-    rr_data = zcl_abapgit_data_utils=>build_table_itab( iv_name ).
+    " Keep in this method: SAP CVA (check 1118) only accepts the check in the method of the dynamic SELECT
+    TRY.
+        lv_table = cl_abap_dyn_prg=>check_table_name_str(
+          val      = iv_name
+          packages = '' ).
+      CATCH cx_abap_not_a_table cx_abap_not_in_package.
+        zcx_abapgit_exception=>raise( |Invalid database table { iv_name }| ).
+    ENDTRY.
+    rr_data = zcl_abapgit_data_utils=>build_table_itab( lv_table ).
     ASSIGN rr_data->* TO <lg_tab>.
 
     LOOP AT it_where INTO lv_where.
-      SELECT * FROM (iv_name) APPENDING TABLE <lg_tab> WHERE (lv_where) ORDER BY PRIMARY KEY.
+      SELECT * FROM (lv_table) APPENDING TABLE <lg_tab> WHERE (lv_where) ORDER BY PRIMARY KEY.
     ENDLOOP.
     IF lines( it_where ) = 0.
-      SELECT * FROM (iv_name) INTO TABLE <lg_tab> ORDER BY PRIMARY KEY.
+      SELECT * FROM (lv_table) INTO TABLE <lg_tab> ORDER BY PRIMARY KEY.
     ENDIF.
 
   ENDMETHOD.
 
 
   METHOD write_database_table.
+
+    DATA lv_table TYPE string.
 
     FIELD-SYMBOLS <lg_del> TYPE ANY TABLE.
     FIELD-SYMBOLS <lg_ins> TYPE ANY TABLE.
@@ -233,26 +270,35 @@ CLASS zcl_abapgit_data_deserializer IMPLEMENTATION.
       zcx_abapgit_exception=>raise( |Table { iv_name } not found for data deserialization| ).
     ENDIF.
 
+    " Keep in this method: SAP CVA (check 1118) only accepts the check in the method of the dynamic SELECT
+    TRY.
+        lv_table = cl_abap_dyn_prg=>check_table_name_str(
+          val      = iv_name
+          packages = '' ).
+      CATCH cx_abap_not_a_table cx_abap_not_in_package.
+        zcx_abapgit_exception=>raise( |Invalid database table { iv_name }| ).
+    ENDTRY.
+
     ASSIGN ir_del->* TO <lg_del>.
     ASSIGN ir_ins->* TO <lg_ins>.
     ASSIGN ir_upd->* TO <lg_upd>.
 
     IF lines( <lg_del> ) > 0.
-      DELETE (iv_name) FROM TABLE <lg_del>.
+      DELETE (lv_table) FROM TABLE <lg_del>.
       IF sy-subrc <> 0.
         zcx_abapgit_exception=>raise( |Error deleting { lines( <lg_del> ) } records from table { iv_name }| ).
       ENDIF.
     ENDIF.
 
     IF lines( <lg_ins> ) > 0.
-      INSERT (iv_name) FROM TABLE <lg_ins>.
+      INSERT (lv_table) FROM TABLE <lg_ins>.
       IF sy-subrc <> 0.
         zcx_abapgit_exception=>raise( |Error inserting { lines( <lg_ins> ) } records into table { iv_name }| ).
       ENDIF.
     ENDIF.
 
     IF lines( <lg_upd> ) > 0.
-      UPDATE (iv_name) FROM TABLE <lg_upd>.
+      UPDATE (lv_table) FROM TABLE <lg_upd>.
       IF sy-subrc <> 0.
         zcx_abapgit_exception=>raise( |Error updating { lines( <lg_upd> ) } records into table { iv_name }| ).
       ENDIF.
@@ -267,6 +313,7 @@ CLASS zcl_abapgit_data_deserializer IMPLEMENTATION.
 
     DATA ls_result  LIKE LINE OF it_result.
     DATA li_cts_api TYPE REF TO zif_abapgit_cts_api.
+    DATA lv_changed TYPE abap_bool.
 
     FIELD-SYMBOLS:
       <lt_ins> TYPE ANY TABLE,
@@ -304,7 +351,10 @@ CLASS zcl_abapgit_data_deserializer IMPLEMENTATION.
       ASSIGN ls_result-deletes->* TO <lt_del>.
       ASSIGN ls_result-updates->* TO <lt_upd>.
 
-      IF is_table_transported( ls_result-name ) = abap_true.
+      " No transport entries without any record changes
+      lv_changed = boolc( lines( <lt_ins> ) > 0 OR lines( <lt_upd> ) > 0 OR lines( <lt_del> ) > 0 ).
+
+      IF lv_changed = abap_true AND is_table_transported( ls_result-name ) = abap_true.
         IF zcl_abapgit_data_utils=>is_customizing_table( ls_result-name ) = abap_true.
           li_cts_api->create_transport_entries(
             iv_transport = is_checks-customizing-transport
@@ -398,7 +448,7 @@ CLASS zcl_abapgit_data_deserializer IMPLEMENTATION.
 
     lt_configs = ii_config->get_configs( ).
 
-    IF lt_configs IS NOT INITIAL.
+    IF lt_configs IS NOT INITIAL AND has_customizing_changes( it_overwrite ) = abap_true.
       rs_checks-required     = abap_true.
       rs_checks-type-request = zif_abapgit_cts_api=>c_transport_type-cust_request.
       rs_checks-type-task    = zif_abapgit_cts_api=>c_transport_type-cust_task.

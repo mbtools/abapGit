@@ -27,6 +27,7 @@ CLASS zcl_abapgit_gui_event DEFINITION
   PRIVATE SECTION.
     DATA mo_query TYPE REF TO zcl_abapgit_string_map.
     DATA mo_form_data TYPE REF TO zcl_abapgit_string_map.
+    DATA mv_current_page_name TYPE string.
 
     CLASS-DATA gv_non_breaking_space TYPE string .
 
@@ -72,6 +73,11 @@ CLASS zcl_abapgit_gui_event DEFINITION
     CLASS-METHODS field_keys_to_upper
       CHANGING
         !ct_fields TYPE ty_name_value_tt .
+    CLASS-METHODS get_original_name
+      IMPORTING
+        !iv_name       TYPE string
+      RETURNING
+        VALUE(rv_name) TYPE string .
     CLASS-METHODS unescape
       IMPORTING
         !iv_string       TYPE string
@@ -112,7 +118,7 @@ CLASS zcl_abapgit_gui_event IMPLEMENTATION.
     zif_abapgit_gui_event~mt_postdata     = it_postdata.
 
     IF ii_gui_services IS BOUND.
-      zif_abapgit_gui_event~mv_current_page_name = ii_gui_services->get_current_page_name( ).
+      mv_current_page_name = ii_gui_services->get_current_page_name( ).
     ENDIF.
 
   ENDMETHOD.
@@ -137,6 +143,28 @@ CLASS zcl_abapgit_gui_event IMPLEMENTATION.
     LOOP AT ct_fields ASSIGNING <ls_field>.
       <ls_field>-name = to_upper( <ls_field>-name ).
     ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD get_original_name.
+
+    CONSTANTS lc_prefix TYPE string VALUE 'mltlnzz_'.
+    CONSTANTS lc_suffix TYPE string VALUE '[]'.
+
+    DATA lv_length TYPE i.
+
+    rv_name = iv_name.
+
+    " On the HTML GUI, ITS renames fields if the value has line breaks:
+    " "body" is sent as "mltlnzz_body[]"
+    lv_length = strlen( iv_name ) - strlen( lc_prefix ) - strlen( lc_suffix ).
+    IF lv_length > 0 AND iv_name CP |{ lc_prefix }*{ lc_suffix }|.
+      rv_name = substring(
+        val = iv_name
+        off = strlen( lc_prefix )
+        len = lv_length ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -170,6 +198,7 @@ CLASS zcl_abapgit_gui_event IMPLEMENTATION.
       ls_field-name = unescape( substring_before(
         val = <lv_substring>
         sub = '=' ) ).
+      ls_field-name = get_original_name( ls_field-name ).
 
       ls_field-value = unescape( substring_after(
         val = <lv_substring>
@@ -250,10 +279,16 @@ CLASS zcl_abapgit_gui_event IMPLEMENTATION.
     REPLACE ALL OCCURRENCES OF '%3F' IN rv_string WITH '?' IGNORING CASE.
     REPLACE ALL OCCURRENCES OF '%3D' IN rv_string WITH '=' IGNORING CASE.
     REPLACE ALL OCCURRENCES OF '%2F' IN rv_string WITH '/' IGNORING CASE.
+    REPLACE ALL OCCURRENCES OF '%23' IN rv_string WITH '#' IGNORING CASE.
     REPLACE ALL OCCURRENCES OF '%25' IN rv_string WITH '%' IGNORING CASE.
     REPLACE ALL OCCURRENCES OF '%26' IN rv_string WITH '&' IGNORING CASE.
     REPLACE ALL OCCURRENCES OF gv_non_breaking_space IN rv_string WITH ` `.
 
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_gui_event~current_page_name.
+    rv_page_name = mv_current_page_name.
   ENDMETHOD.
 
 

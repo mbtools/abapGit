@@ -10,7 +10,7 @@ CLASS zcl_abapgit_transport DEFINITION
         !iv_logic          TYPE string OPTIONAL
         !is_trkorr         TYPE trwbo_request_header OPTIONAL
       RETURNING
-        VALUE(rv_xstr)     TYPE xstring
+        VALUE(rs_zip)      TYPE zif_abapgit_definitions=>ty_zip_result
       RAISING
         zcx_abapgit_exception .
 
@@ -25,7 +25,8 @@ CLASS zcl_abapgit_transport DEFINITION
 
     CLASS-METHODS add_all_objects_to_trans_req
       IMPORTING
-        iv_key TYPE zif_abapgit_persistence=>ty_value
+        iv_key          TYPE zif_abapgit_persistence=>ty_value
+        iv_lock_objects TYPE abap_bool
       RAISING
         zcx_abapgit_exception .
 
@@ -80,23 +81,10 @@ CLASS zcl_abapgit_transport IMPLEMENTATION.
       ls_request      TYPE trwbo_request_header,
       lt_e071         TYPE tr_objects,
       lv_text         TYPE string,
-      lv_answer       TYPE c LENGTH 1,
       lv_lock_objects TYPE trparflag,
       lt_log          TYPE sprot_u_tab.
 
-    lv_answer = zcl_abapgit_ui_factory=>get_popups( )->popup_to_confirm(
-                    iv_titlebar              = `Lock objects?`
-                    iv_text_question         = `Shall all objects be locked in the transport request?`
-                    iv_display_cancel_button = abap_true ).
-
-    CASE lv_answer.
-      WHEN '1'.
-        lv_lock_objects = abap_true.
-      WHEN '2'.
-        lv_lock_objects = abap_false.
-      WHEN OTHERS.
-        RETURN.
-    ENDCASE.
+    lv_lock_objects = iv_lock_objects.
 
     lt_e071 = collect_all_objects( iv_key ).
 
@@ -387,7 +375,7 @@ CLASS zcl_abapgit_transport IMPLEMENTATION.
       lo_dot_abapgit->set_folder_logic( zcl_abapgit_ui_factory=>get_popups( )->popup_folder_logic( ) ).
     ENDIF.
 
-    rv_xstr = zcl_abapgit_zip=>export(
+    rs_zip = zcl_abapgit_zip=>export(
       iv_package        = lv_package
       io_dot_abapgit    = lo_dot_abapgit
       is_local_settings = ls_local_settings

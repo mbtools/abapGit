@@ -20,6 +20,11 @@ CLASS zcl_abapgit_utils DEFINITION
         !iv_data TYPE string
       RAISING
         zcx_abapgit_exception.
+    CLASS-METHODS check_table_display_auth
+      IMPORTING
+        iv_table TYPE csequence
+      RAISING
+        zcx_abapgit_exception.
   PROTECTED SECTION.
   PRIVATE SECTION.
 ENDCLASS.
@@ -42,6 +47,31 @@ CLASS zcl_abapgit_utils IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD check_table_display_auth.
+
+    " Table maintenance authorization (S_TABU_DIS or S_TABU_NAM) to display the table
+    DATA lv_table TYPE tabname.
+
+    lv_table = iv_table.
+
+    CALL FUNCTION 'VIEW_AUTHORITY_CHECK'
+      EXPORTING
+        view_action                    = 'S'
+        view_name                      = lv_table
+        no_warning_for_clientindep     = abap_true
+      EXCEPTIONS
+        invalid_action                 = 1
+        no_authority                   = 2
+        no_clientindependent_authority = 3
+        table_not_found                = 4
+        OTHERS                         = 5.
+    IF sy-subrc <> 0.
+      zcx_abapgit_exception=>raise( |No authorization to display table { iv_table }| ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD is_binary.
 
     " Previously we did a simple char range test described here
@@ -55,11 +85,11 @@ CLASS zcl_abapgit_utils IMPLEMENTATION.
       lc_binary_threshold TYPE i VALUE 10,
       lc_bytes_to_check   TYPE i VALUE 1000.
 
-    DATA: lv_string_data           TYPE string,
-          lv_non_printable_chars   TYPE i,
-          lv_percentage            TYPE i,
-          lv_data                  TYPE xstring,
-          lv_xlen                  TYPE i.
+    DATA: lv_string_data         TYPE string,
+          lv_non_printable_chars TYPE i,
+          lv_percentage          TYPE i,
+          lv_data                TYPE xstring,
+          lv_xlen                TYPE i.
 
     lv_xlen = xstrlen( iv_data ).
     IF lv_xlen = 0.
@@ -67,10 +97,12 @@ CLASS zcl_abapgit_utils IMPLEMENTATION.
     ENDIF.
 
     lv_xlen = nmin(
-                val1 = lv_xlen
-                val2 = lc_bytes_to_check ).
+      val1 = lv_xlen
+      val2 = lc_bytes_to_check ).
 
     lv_data = iv_data(lv_xlen).
+
+    lv_data = lcl_utf8_utils=>strip_incomplete_utf8_tail( lv_data ).
 
     TRY.
         lv_string_data = zcl_abapgit_convert=>xstring_to_string_utf8( lv_data ).
@@ -84,7 +116,7 @@ CLASS zcl_abapgit_utils IMPLEMENTATION.
     REPLACE ALL OCCURRENCES OF cl_abap_char_utilities=>newline IN lv_string_data WITH space.
 
     FIND ALL OCCURRENCES OF REGEX '[^[:print:]]' IN lv_string_data MATCH COUNT lv_non_printable_chars  ##REGEX_POSIX.
-    lv_percentage = lv_non_printable_chars  * 100 / strlen( lv_string_data ).
+    lv_percentage = lv_non_printable_chars * 100 / strlen( lv_string_data ).
     rv_is_binary = boolc( lv_percentage > lc_binary_threshold ).
 
   ENDMETHOD.

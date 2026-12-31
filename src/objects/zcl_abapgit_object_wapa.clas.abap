@@ -76,7 +76,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
         author_not_existing     = 5
         action_cancelled        = 6
         error_occured           = 7
-        invalid_parameter       = 8 ).
+        invalid_parameter       = 8
+        OTHERS                  = 9 ).
 
     IF sy-subrc <> 0.
       zcx_abapgit_exception=>raise( |WAPA - error from create_new: { sy-subrc }| ).
@@ -102,6 +103,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
 
   METHOD create_new_page.
 
+    DATA lv_exc TYPE string.
+
     cl_o2_api_pages=>create_new_page(
       EXPORTING
         p_pageattrs           = is_page_attributes
@@ -113,8 +116,24 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
         error_occured         = 3
         o2appl_not_existing   = 4
         OTHERS                = 5 ).
+
     IF sy-subrc <> 0.
-      zcx_abapgit_exception=>raise( |Error { sy-subrc } from CL_O2_API_PAGES=>CREATE_NEW_PAGE| ).
+      CASE sy-subrc.
+        WHEN 1.
+          lv_exc = 'object_already_exists'.
+        WHEN 2.
+          lv_exc = 'invalid_name'.
+        WHEN 3.
+          lv_exc = 'error_occured'.
+        WHEN 4.
+          lv_exc = 'o2appl_not_existing'.
+        WHEN OTHERS.
+          lv_exc = 'unknown_error'.
+      ENDCASE.
+      zcx_abapgit_exception=>raise(
+        |CL_O2_API_PAGES=>CREATE_NEW_PAGE sy-subrc={ sy-subrc } ({ lv_exc })|
+        && | page='{ is_page_attributes-pagename }' pagekey='{ is_page_attributes-pagekey }'|
+        && | applname='{ is_page_attributes-applname }'| ).
     ENDIF.
 
   ENDMETHOD.
@@ -141,7 +160,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
             p_pagekey           = ls_pagekey
           EXCEPTIONS
             object_not_existing = 1
-            error_occured       = 2 ).
+            error_occured       = 2
+            OTHERS              = 3 ).
 
         IF sy-subrc <> 0.
           zcx_abapgit_exception=>raise( |Error { sy-subrc } from CL_O2_PAGE=>DELETE_PAGE_FOR_APPLICATION| ).
@@ -208,7 +228,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
           p_ev_handler = rs_page-event_handlers
         EXCEPTIONS
           page_deleted = 1
-          invalid_call = 2 ).
+          invalid_call = 2
+          OTHERS       = 3 ).
       ASSERT sy-subrc = 0.
 
       lo_page->get_parameters(
@@ -314,7 +335,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
       EXCEPTIONS
         object_not_existing = 1
         permission_failure  = 2
-        error_occured       = 3 ).
+        error_occured       = 3
+        OTHERS              = 4 ).
     ASSERT sy-subrc = 0.
 
     lo_bsp->set_changeable(
@@ -338,7 +360,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
           p_pagekey           = ls_pagekey
         EXCEPTIONS
           object_not_existing = 1
-          error_occured       = 2 ).
+          error_occured       = 2
+          OTHERS              = 3 ).
       ASSERT sy-subrc = 0.
     ENDLOOP.
 
@@ -361,7 +384,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
           p_pagekey           = ls_pagekey
         EXCEPTIONS
           object_not_existing = 1
-          error_occured       = 2 ).
+          error_occured       = 2
+          OTHERS              = 3 ).
       ASSERT sy-subrc = 0.
     ENDLOOP.
 
@@ -549,7 +573,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
       EXCEPTIONS
         object_not_existing = 1
         permission_failure  = 2
-        error_occured       = 3 ).
+        error_occured       = 3
+        OTHERS              = 4 ).
     rv_bool = boolc( sy-subrc = 0 ).
 
   ENDMETHOD.
@@ -624,7 +649,8 @@ CLASS zcl_abapgit_object_wapa IMPLEMENTATION.
       EXCEPTIONS
         object_not_existing = 1
         permission_failure  = 2
-        error_occured       = 3 ).
+        error_occured       = 3
+        OTHERS              = 4 ).
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.

@@ -7,10 +7,12 @@ CLASS zcl_abapgit_pr_enum_github DEFINITION
 
     INTERFACES zif_abapgit_pr_enum_provider .
 
+    " iv_ghe_host: GitHub Enterprise Cloud host, eg. octocorp.ghe.com, empty for github.com
     METHODS constructor
       IMPORTING
         !iv_user_and_repo TYPE string
         !ii_http_agent    TYPE REF TO zif_abapgit_http_agent
+        !iv_ghe_host      TYPE string OPTIONAL
       RAISING
         zcx_abapgit_exception.
 
@@ -25,7 +27,15 @@ CLASS zcl_abapgit_pr_enum_github DEFINITION
 
     METHODS merge_pull_request
       IMPORTING
+        iv_pull_number  TYPE i
+        iv_commit_title TYPE clike OPTIONAL
+      RAISING
+        zcx_abapgit_exception.
+
+    METHODS update_pull_request_title
+      IMPORTING
         iv_pull_number TYPE i
+        iv_title       TYPE clike
       RAISING
         zcx_abapgit_exception.
 
@@ -56,6 +66,27 @@ CLASS zcl_abapgit_pr_enum_github DEFINITION
         VALUE(rt_status) TYPE ty_status_tt
       RAISING
         zcx_abapgit_exception.
+
+    METHODS create_deployment
+      IMPORTING
+        iv_ref                  TYPE string
+        iv_environment          TYPE clike DEFAULT 'production'
+        iv_description          TYPE clike OPTIONAL
+      RETURNING
+        VALUE(rv_deployment_id) TYPE string
+      RAISING
+        zcx_abapgit_exception.
+
+    " iv_state: error, failure, inactive, in_progress, queued, pending, success
+    METHODS set_deployment_status
+      IMPORTING
+        iv_deployment_id   TYPE string
+        iv_state           TYPE string
+        iv_description     TYPE clike OPTIONAL
+        iv_log_url         TYPE clike OPTIONAL
+        iv_environment_url TYPE clike OPTIONAL
+      RAISING
+        zcx_abapgit_exception.
   PROTECTED SECTION.
   PRIVATE SECTION.
 
@@ -66,6 +97,7 @@ CLASS zcl_abapgit_pr_enum_github DEFINITION
       END OF ty_info.
 
     DATA mi_http_agent TYPE REF TO zif_abapgit_http_agent.
+    DATA mv_api_url TYPE string.
     DATA mv_repo_url TYPE string.
     DATA mv_user_and_repo TYPE string.
 
@@ -105,10 +137,20 @@ CLASS zcl_abapgit_pr_enum_github IMPLEMENTATION.
 
   METHOD constructor.
 
-    DATA lv_search TYPE string.
+    DATA lv_search  TYPE string.
+    DATA lv_web_url TYPE string.
+
+    IF iv_ghe_host IS INITIAL.
+      lv_web_url = 'https://github.com'.
+      mv_api_url = 'https://api.github.com'.
+    ELSE.
+      " GitHub Enterprise Cloud with data residency, api.SUBDOMAIN.ghe.com
+      lv_web_url = |https://{ iv_ghe_host }|.
+      mv_api_url = |https://api.{ iv_ghe_host }|.
+    ENDIF.
 
     mv_user_and_repo = iv_user_and_repo.
-    mv_repo_url   = |https://api.github.com/repos/{ iv_user_and_repo }|.
+    mv_repo_url   = |{ mv_api_url }/repos/{ iv_user_and_repo }|.
     mi_http_agent = ii_http_agent.
     mi_http_agent->global_headers( )->set(
       iv_key = 'Accept'
@@ -125,8 +167,7 @@ CLASS zcl_abapgit_pr_enum_github IMPLEMENTATION.
         iv_val = zcl_abapgit_login_manager=>get( mv_repo_url ) ).
     ELSE.
 * fallback, try searching for the git credentials
-      lv_search = mv_repo_url.
-      REPLACE FIRST OCCURRENCE OF 'api.github.com/repos' IN lv_search WITH 'github.com'.
+      lv_search = |{ lv_web_url }/{ iv_user_and_repo }|.
       IF zcl_abapgit_login_manager=>get( lv_search ) IS NOT INITIAL.
         mi_http_agent->global_headers( )->set(
           iv_key = 'Authorization'
@@ -205,6 +246,37 @@ CLASS zcl_abapgit_pr_enum_github IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD update_pull_request_title.
+* https://docs.github.com/en/rest/pulls/pulls?apiVersion=2022-11-28#update-a-pull-request
+
+    DATA lv_url      TYPE string.
+    DATA li_json     TYPE REF TO zif_abapgit_ajson.
+    DATA li_response TYPE REF TO zif_abapgit_http_response.
+    DATA lx_ajson    TYPE REF TO zcx_abapgit_ajson_error.
+
+    lv_url = mv_repo_url && '/pulls/' && iv_pull_number.
+
+    TRY.
+        li_json = zcl_abapgit_ajson=>new( ).
+        li_json->set_string(
+          iv_path = '/title'
+          iv_val  = iv_title ).
+
+        li_response = mi_http_agent->request(
+          iv_url     = lv_url
+          iv_method  = zif_abapgit_http_agent=>c_methods-patch
+          iv_payload = li_json->stringify( ) ).
+      CATCH zcx_abapgit_ajson_error INTO lx_ajson.
+        zcx_abapgit_exception=>raise_with_text( lx_ajson ).
+    ENDTRY.
+
+    IF li_response->is_ok( ) = abap_false.
+      zcx_abapgit_exception=>raise( |Error updating pull request title: { li_response->error( ) }| ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD fetch_repo_by_url.
 
     DATA li_pulls_json TYPE REF TO zif_abapgit_ajson.
@@ -234,21 +306,36 @@ CLASS zcl_abapgit_pr_enum_github IMPLEMENTATION.
   METHOD merge_pull_request.
 * https://docs.github.com/en/rest/pulls/pulls?apiVersion=2022-11-28#merge-a-pull-request
 
-    DATA lv_url      TYPE string.
-    DATA lv_json     TYPE string.
-    DATA li_response TYPE REF TO zif_abapgit_http_response.
+    DATA lv_url          TYPE string.
+    DATA lv_commit_title TYPE string.
+    DATA li_json         TYPE REF TO zif_abapgit_ajson.
+    DATA li_response     TYPE REF TO zif_abapgit_http_response.
+    DATA lx_ajson        TYPE REF TO zcx_abapgit_ajson_error.
 
     lv_url = mv_repo_url && '/pulls/' && iv_pull_number && '/merge'.
 
-    lv_json = |\{\n| &&
-              |  "commit_title": "Merge pull request #{ iv_pull_number }",\n| &&
-              |  "merge_method": "squash"\n| &&
-              |\}|.
+    IF iv_commit_title IS NOT INITIAL.
+      lv_commit_title = iv_commit_title.
+    ELSE.
+      lv_commit_title = |Merge pull request #{ iv_pull_number }|.
+    ENDIF.
 
-    li_response = mi_http_agent->request(
-      iv_url     = lv_url
-      iv_method  = zif_abapgit_http_agent=>c_methods-put
-      iv_payload = lv_json ).
+    TRY.
+        li_json = zcl_abapgit_ajson=>new( ).
+        li_json->set_string(
+          iv_path = '/commit_title'
+          iv_val  = lv_commit_title ).
+        li_json->set_string(
+          iv_path = '/merge_method'
+          iv_val  = 'squash' ).
+
+        li_response = mi_http_agent->request(
+          iv_url     = lv_url
+          iv_method  = zif_abapgit_http_agent=>c_methods-put
+          iv_payload = li_json->stringify( ) ).
+      CATCH zcx_abapgit_ajson_error INTO lx_ajson.
+        zcx_abapgit_exception=>raise_with_text( lx_ajson ).
+    ENDTRY.
 
     IF li_response->is_ok( ) = abap_false.
       zcx_abapgit_exception=>raise( |Error merging pull request: { li_response->error( ) }| ).
@@ -287,7 +374,7 @@ CLASS zcl_abapgit_pr_enum_github IMPLEMENTATION.
       |\{ pullRequestId: \\"{ lv_node_id }\\" \}) \{ pullRequest \{ id \} \} \}" \}|.
 
     li_response = mi_http_agent->request(
-      iv_url     = 'https://api.github.com/graphql'
+      iv_url     = |{ mv_api_url }/graphql|
       iv_method  = zif_abapgit_http_agent=>c_methods-post
       iv_payload = lv_json ).
 
@@ -361,41 +448,102 @@ CLASS zcl_abapgit_pr_enum_github IMPLEMENTATION.
 
   ENDMETHOD.
 
-  METHOD zif_abapgit_pr_enum_provider~create_initial_branch.
-* https://docs.github.com/en/rest/repos/contents?apiVersion=2022-11-28#create-or-update-file-contents--parameters
 
-    DATA lv_owner    TYPE string.
-    DATA lv_repo     TYPE string.
+  METHOD create_deployment.
+* https://docs.github.com/en/rest/deployments/deployments?apiVersion=2022-11-28#create-a-deployment
+
     DATA lv_url      TYPE string.
-    DATA lv_contents TYPE string.
-    DATA lv_json     TYPE string.
+    DATA li_json     TYPE REF TO zif_abapgit_ajson.
     DATA li_response TYPE REF TO zif_abapgit_http_response.
+    DATA lx_ajson    TYPE REF TO zcx_abapgit_ajson_error.
 
-    lv_url = mv_repo_url && '/contents/README.md'.
-    SPLIT mv_user_and_repo AT '/' INTO lv_owner lv_repo.
+    lv_url = mv_repo_url && '/deployments'.
 
-    lv_contents = iv_readme.
+    TRY.
+        li_json = zcl_abapgit_ajson=>new( ).
+        li_json->set_string(
+          iv_path = '/ref'
+          iv_val  = iv_ref ).
+        li_json->set_string(
+          iv_path = '/environment'
+          iv_val  = iv_environment ).
+        " dont let GitHub merge the default branch into the ref
+        li_json->set_boolean(
+          iv_path = '/auto_merge'
+          iv_val  = abap_false ).
+        IF iv_description IS NOT INITIAL.
+          li_json->set_string(
+            iv_path = '/description'
+            iv_val  = iv_description ).
+        ENDIF.
 
-    IF lv_contents IS INITIAL.
-      lv_contents = |# { to_upper( lv_repo ) }|.
-    ENDIF.
-
-    lv_json = |\{\n| &&
-              |  "message": "Initial commit",\n| &&
-              |  "content": "{ cl_http_utility=>encode_base64( lv_contents ) }",\n| &&
-              |  "branch": "{ iv_branch_name }"\n| &&
-              |\}|.
-
-    li_response = mi_http_agent->request(
-      iv_url     = lv_url
-      iv_method  = zif_abapgit_http_agent=>c_methods-put
-      iv_payload = lv_json ).
+        li_response = mi_http_agent->request(
+          iv_url     = lv_url
+          iv_method  = zif_abapgit_http_agent=>c_methods-post
+          iv_payload = li_json->stringify( ) ).
+      CATCH zcx_abapgit_ajson_error INTO lx_ajson.
+        zcx_abapgit_exception=>raise_with_text( lx_ajson ).
+    ENDTRY.
 
     IF li_response->is_ok( ) = abap_false.
-      zcx_abapgit_exception=>raise( |Error creating initial { iv_branch_name } branch: { li_response->error( ) }| ).
+      zcx_abapgit_exception=>raise( |Error creating deployment for ref { iv_ref }: { li_response->error( ) }| ).
     ENDIF.
 
-    rv_branch_name = iv_branch_name.
+    TRY.
+        rv_deployment_id = li_response->json( )->get( '/id' ).
+      CATCH zcx_abapgit_ajson_error INTO lx_ajson.
+        zcx_abapgit_exception=>raise_with_text( lx_ajson ).
+    ENDTRY.
+
+    IF rv_deployment_id IS INITIAL.
+      zcx_abapgit_exception=>raise( |Error creating deployment for ref { iv_ref }, no id returned| ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD set_deployment_status.
+* https://docs.github.com/en/rest/deployments/statuses?apiVersion=2022-11-28#create-a-deployment-status
+
+    DATA lv_url      TYPE string.
+    DATA li_json     TYPE REF TO zif_abapgit_ajson.
+    DATA li_response TYPE REF TO zif_abapgit_http_response.
+    DATA lx_ajson    TYPE REF TO zcx_abapgit_ajson_error.
+
+    lv_url = mv_repo_url && '/deployments/' && iv_deployment_id && '/statuses'.
+
+    TRY.
+        li_json = zcl_abapgit_ajson=>new( ).
+        li_json->set_string(
+          iv_path = '/state'
+          iv_val  = iv_state ).
+        IF iv_description IS NOT INITIAL.
+          li_json->set_string(
+            iv_path = '/description'
+            iv_val  = iv_description ).
+        ENDIF.
+        IF iv_log_url IS NOT INITIAL.
+          li_json->set_string(
+            iv_path = '/log_url'
+            iv_val  = iv_log_url ).
+        ENDIF.
+        IF iv_environment_url IS NOT INITIAL.
+          li_json->set_string(
+            iv_path = '/environment_url'
+            iv_val  = iv_environment_url ).
+        ENDIF.
+
+        li_response = mi_http_agent->request(
+          iv_url     = lv_url
+          iv_method  = zif_abapgit_http_agent=>c_methods-post
+          iv_payload = li_json->stringify( ) ).
+      CATCH zcx_abapgit_ajson_error INTO lx_ajson.
+        zcx_abapgit_exception=>raise_with_text( lx_ajson ).
+    ENDTRY.
+
+    IF li_response->is_ok( ) = abap_false.
+      zcx_abapgit_exception=>raise( |Error setting deployment { iv_deployment_id } status: { li_response->error( ) }| ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -415,9 +563,9 @@ CLASS zcl_abapgit_pr_enum_github IMPLEMENTATION.
 
     " repo for organization or authenticated user
     IF iv_is_org = abap_true.
-      lv_url = |https://api.github.com/orgs/{ lv_owner }/repos|.
+      lv_url = |{ mv_api_url }/orgs/{ lv_owner }/repos|.
     ELSE.
-      lv_url = |https://api.github.com/user/repos|.
+      lv_url = |{ mv_api_url }/user/repos|.
     ENDIF.
 
     IF iv_private = abap_true.

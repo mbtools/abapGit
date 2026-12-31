@@ -22,7 +22,7 @@ ENDCLASS.
 
 ************************************************************************
 
-CLASS ltcl_test DEFINITION FOR TESTING DURATION SHORT RISK LEVEL CRITICAL FINAL.
+CLASS ltcl_test DEFINITION FOR TESTING DURATION MEDIUM RISK LEVEL CRITICAL FINAL.
 
   PUBLIC SECTION.
     INTERFACES if_ftd_invocation_answer.
@@ -41,19 +41,19 @@ ENDCLASS.
 CLASS ltcl_test IMPLEMENTATION.
 
   METHOD setup.
-    DATA lt_deps    TYPE if_function_test_environment=>tt_function_dependencies.
-    DATA lo_initial TYPE REF TO zif_abapgit_repo_srv.
+    DATA lt_deps            TYPE if_function_test_environment=>tt_function_dependencies.
+    DATA lo_initial         TYPE REF TO zif_abapgit_repo_srv.
     DATA lo_tr_object_table TYPE REF TO lcl_tr_object_table.
-    DATA lo_environment TYPE REF TO zcl_abapgit_inject_environment.
+    DATA lo_environment     TYPE REF TO zcl_abapgit_inject_environment.
 
     zcl_abapgit_repo_srv=>inject_instance( lo_initial ).
 
     CREATE OBJECT lo_tr_object_table.
 
-    INSERT 'ENQUEUE_EZABAPGIT' INTO TABLE lt_deps.
-    INSERT 'DEQUEUE_EZABAPGIT' INTO TABLE lt_deps.
-    INSERT 'TR_OBJECT_TABLE' INTO TABLE lt_deps.
-    INSERT 'SAPGUI_PROGRESS_INDICATOR' INTO TABLE lt_deps.
+    APPEND 'ENQUEUE_EZABAPGIT' TO lt_deps.
+    APPEND 'DEQUEUE_EZABAPGIT' TO lt_deps.
+    APPEND 'TR_OBJECT_TABLE' TO lt_deps.
+    APPEND 'SAPGUI_PROGRESS_INDICATOR' TO lt_deps.
 
     mi_env = cl_function_test_environment=>create( lt_deps ).
     mi_env->get_double( 'ENQUEUE_EZABAPGIT' )->configure_call( )->ignore_all_parameters(

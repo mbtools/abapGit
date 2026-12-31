@@ -11,7 +11,35 @@ CLASS zcl_abapgit_cts_api DEFINITION
   PROTECTED SECTION.
   PRIVATE SECTION.
 
+    TYPES ty_e071k_tt TYPE STANDARD TABLE OF e071k WITH DEFAULT KEY.
+
     DATA mv_confirm_transp_msgs_called TYPE abap_bool.
+
+    "! Add transport keys for table entries. The key is exact, unless it contains a
+    "! non-character field or exceeds the key length: then the character-like key
+    "! prefix is followed by '*', as the view maintenance does
+    "! @parameter it_table | Table entries
+    "! @parameter iv_tabname | Table name
+    "! @parameter it_key_fields | Key fields
+    "! @parameter ct_e071k | Transport keys
+    METHODS add_table_keys
+      IMPORTING
+        !it_table      TYPE ANY TABLE
+        !iv_tabname    TYPE tabname
+        !it_key_fields TYPE ddfields
+      CHANGING
+        !ct_e071k      TYPE ty_e071k_tt.
+    "! Returns the key fields of a table
+    "! @parameter iv_tabname | Table name
+    "! @parameter rt_key_fields | Key fields
+    "! @raising zcx_abapgit_exception | Table not found
+    METHODS get_key_fields
+      IMPORTING
+        !iv_tabname          TYPE tabname
+      RETURNING
+        VALUE(rt_key_fields) TYPE ddfields
+      RAISING
+        zcx_abapgit_exception.
 
     "! Returns the transport request / task the object is currently locked in
     "! @parameter iv_program_id | Program ID
@@ -78,11 +106,101 @@ CLASS zcl_abapgit_cts_api DEFINITION
         !iv_object_type         TYPE trobjtype
       RETURNING
         VALUE(rv_transportable) TYPE abap_bool .
+
+    "! Replace each task by its request; requests and other values are kept
+    "! @parameter ct_transports | Transport per object
+    METHODS replace_tasks_by_requests
+      CHANGING
+        !ct_transports TYPE zif_abapgit_cts_api=>ty_transport_list.
+
+    "! Insert logical object into customizing request
+    "! @parameter iv_transport | Transport
+    "! @parameter iv_object | Object type
+    "! @parameter iv_obj_name | Object Name
+    METHODS insert_cust_logical_object
+      IMPORTING
+        !iv_transport TYPE trkorr
+        !iv_object    TYPE trobjtype
+        !iv_obj_name  TYPE csequence
+      RAISING
+        zcx_abapgit_exception.
 ENDCLASS.
 
 
 
 CLASS zcl_abapgit_cts_api IMPLEMENTATION.
+
+
+  METHOD add_table_keys.
+
+    DATA ls_e071k   TYPE e071k.
+    DATA lv_key     TYPE c LENGTH 255.
+    DATA lv_offset  TYPE i.
+    DATA lv_generic TYPE abap_bool.
+
+    FIELD-SYMBOLS <lg_line> TYPE any.
+    FIELD-SYMBOLS <lg_field> TYPE any.
+    FIELD-SYMBOLS <ls_key_field> LIKE LINE OF it_key_fields.
+
+    ls_e071k-pgmid      = 'R3TR'.
+    ls_e071k-object     = 'TABU'.
+    ls_e071k-objname    = iv_tabname.
+    ls_e071k-mastertype = 'TABU'.
+    ls_e071k-mastername = iv_tabname.
+
+    LOOP AT it_table ASSIGNING <lg_line>.
+      CLEAR: lv_key, lv_offset, lv_generic.
+      LOOP AT it_key_fields ASSIGNING <ls_key_field>.
+        IF <ls_key_field>-inttype NA 'CNDT' OR lv_offset >= 120.
+          lv_generic = abap_true.
+          EXIT.
+        ENDIF.
+        IF <ls_key_field>-datatype = 'CLNT'.
+          lv_key+lv_offset = sy-mandt.
+        ELSE.
+          ASSIGN COMPONENT <ls_key_field>-fieldname OF STRUCTURE <lg_line> TO <lg_field>.
+          ASSERT sy-subrc = 0.
+          lv_key+lv_offset = <lg_field>.
+        ENDIF.
+        lv_offset = lv_offset + <ls_key_field>-leng.
+      ENDLOOP.
+      IF lv_offset > 120.
+        lv_generic = abap_true.
+      ENDIF.
+      ls_e071k-tabkey = lv_key.
+      IF lv_generic = abap_true.
+        IF lv_offset > 119.
+          lv_offset = 119.
+        ENDIF.
+        ls_e071k-tabkey+lv_offset(1) = '*'.
+      ENDIF.
+      INSERT ls_e071k INTO TABLE ct_e071k.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD get_key_fields.
+
+    DATA lo_structdescr TYPE REF TO cl_abap_structdescr.
+    DATA lt_fields      TYPE ddfields.
+
+    lo_structdescr ?= cl_abap_typedescr=>describe_by_name( iv_tabname ).
+    lo_structdescr->get_ddic_field_list(
+      RECEIVING
+        p_field_list = lt_fields
+      EXCEPTIONS
+        not_found    = 1
+        no_ddic_type = 2
+        OTHERS       = 3 ).
+    IF sy-subrc <> 0.
+      zcx_abapgit_exception=>raise( |Table { iv_tabname } not found| ).
+    ENDIF.
+
+    rt_key_fields = lt_fields.
+    DELETE rt_key_fields WHERE keyflag <> abap_true.
+
+  ENDMETHOD.
 
 
   METHOD get_current_transport_for_obj.
@@ -151,6 +269,57 @@ CLASS zcl_abapgit_cts_api IMPLEMENTATION.
         AND a~trfunction <> 'G'
         AND NOT ( a~trfunction = 'F' AND ( a~tarsystem = '' OR a~tarsystem = 'SAP' ) )
         AND b~pgmid = iv_program_id AND b~object = iv_object_type AND b~obj_name = iv_object_name.
+
+  ENDMETHOD.
+
+
+  METHOD insert_cust_logical_object.
+
+    DATA: lt_tasks    TYPE trwbo_request_headers,
+          ls_task     TYPE trwbo_request_header,
+          lv_obj_name TYPE e071-obj_name.
+
+    CALL FUNCTION 'TR_READ_REQUEST_WITH_TASKS'
+      EXPORTING
+        iv_trkorr          = iv_transport
+      IMPORTING
+        et_request_headers = lt_tasks
+      EXCEPTIONS
+        invalid_input      = 1
+        OTHERS             = 2.
+    IF sy-subrc <> 0.
+      zcx_abapgit_exception=>raise_t100( ).
+    ENDIF.
+
+    READ TABLE lt_tasks INTO ls_task WITH KEY strkorr = iv_transport.
+    IF sy-subrc = 0.
+
+      lv_obj_name = iv_obj_name.
+
+      CALL FUNCTION 'TLOGO_OBJECT_APPEND'
+        EXPORTING
+          korrnr                      = ls_task-trkorr
+          objtype                     = iv_object
+          obj_name                    = lv_obj_name
+        EXCEPTIONS
+          korrnr_already_released     = 1
+          korrnr_locked               = 2
+          korrnr_not_exists           = 3
+          korrnr_not_korr             = 4
+          korr_other_user             = 5
+          no_logical_object           = 6
+          object_has_no_tadir         = 7
+          object_locked_in_other_korr = 8
+          obj_name_too_long_or_space  = 9
+          error_append_to_comm        = 10
+          OTHERS                      = 11.
+      IF sy-subrc <> 0.
+        zcx_abapgit_exception=>raise_t100( ).
+      ENDIF.
+    ELSE.
+      zcx_abapgit_exception=>raise(
+        |Error inserting logical object { iv_obj_name } into customizing transport { iv_transport }| ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -228,6 +397,45 @@ CLASS zcl_abapgit_cts_api IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD replace_tasks_by_requests.
+
+    TYPES:
+      BEGIN OF ty_parent,
+        trkorr  TYPE e070-trkorr,
+        strkorr TYPE e070-strkorr,
+      END OF ty_parent.
+
+    DATA lt_trkorr TYPE SORTED TABLE OF trkorr WITH UNIQUE KEY table_line.
+    DATA lt_parents TYPE HASHED TABLE OF ty_parent WITH UNIQUE KEY trkorr.
+    DATA ls_parent LIKE LINE OF lt_parents.
+
+    FIELD-SYMBOLS <ls_transport> LIKE LINE OF ct_transports.
+
+    LOOP AT ct_transports ASSIGNING <ls_transport>
+        WHERE trkorr <> zif_abapgit_definitions=>c_multiple_transports.
+      INSERT <ls_transport>-trkorr INTO TABLE lt_trkorr.
+    ENDLOOP.
+
+    IF lt_trkorr IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    SELECT trkorr strkorr FROM e070
+      INTO TABLE lt_parents
+      FOR ALL ENTRIES IN lt_trkorr
+      WHERE trkorr = lt_trkorr-table_line
+        AND strkorr <> space ##SUBRC_OK.
+
+    LOOP AT ct_transports ASSIGNING <ls_transport>.
+      READ TABLE lt_parents INTO ls_parent WITH TABLE KEY trkorr = <ls_transport>-trkorr.
+      IF sy-subrc = 0.
+        <ls_transport>-trkorr = ls_parent-strkorr.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
   METHOD zif_abapgit_cts_api~change_transport_type.
 
     DATA:
@@ -295,32 +503,6 @@ CLASS zcl_abapgit_cts_api IMPLEMENTATION.
 
   ENDMETHOD.
 
-  METHOD zif_abapgit_cts_api~read_request_and_tasks.
-
-    DATA lt_request_headers TYPE trwbo_request_headers.
-    DATA ls_row             LIKE LINE OF lt_request_headers.
-    DATA ls_task            LIKE LINE OF rt_tasks.
-
-    CALL FUNCTION 'TR_READ_REQUEST_WITH_TASKS'
-      EXPORTING
-        iv_trkorr          = iv_request
-      IMPORTING
-        et_request_headers = lt_request_headers
-      EXCEPTIONS
-        invalid_input      = 1
-        OTHERS             = 2.
-    IF sy-subrc <> 0.
-      zcx_abapgit_exception=>raise_t100( ).
-    ENDIF.
-
-    LOOP AT lt_request_headers INTO ls_row.
-      ls_task-trkorr  = ls_row-trkorr.
-      ls_task-as4user = ls_row-as4user.
-
-      INSERT ls_task INTO TABLE rt_tasks.
-    ENDLOOP.
-
-  ENDMETHOD.
 
   METHOD zif_abapgit_cts_api~confirm_transport_messages.
 
@@ -383,21 +565,45 @@ CLASS zcl_abapgit_cts_api IMPLEMENTATION.
   METHOD zif_abapgit_cts_api~create_transport_entries.
 
     DATA lt_tables      TYPE tredt_objects.
-    DATA lt_table_keys  TYPE STANDARD TABLE OF e071k.
+    DATA lt_table_keys  TYPE ty_e071k_tt.
     DATA lv_with_dialog TYPE abap_bool.
+    DATA lt_key_fields  TYPE ddfields.
 
     FIELD-SYMBOLS <ls_table> LIKE LINE OF lt_tables.
     FIELD-SYMBOLS <ls_table_key> LIKE LINE OF lt_table_keys.
 
-    cl_table_utilities_brf=>create_transport_entries(
+    lt_key_fields = get_key_fields( iv_tabname ).
+
+    add_table_keys(
       EXPORTING
-        it_table_ins = it_table_ins
-        it_table_upd = it_table_upd
-        it_table_del = it_table_del
-        iv_tabname   = iv_tabname
+        it_table      = it_table_ins
+        iv_tabname    = iv_tabname
+        it_key_fields = lt_key_fields
       CHANGING
-        ct_e071      = lt_tables
-        ct_e071k     = lt_table_keys ).
+        ct_e071k      = lt_table_keys ).
+    add_table_keys(
+      EXPORTING
+        it_table      = it_table_upd
+        iv_tabname    = iv_tabname
+        it_key_fields = lt_key_fields
+      CHANGING
+        ct_e071k      = lt_table_keys ).
+    add_table_keys(
+      EXPORTING
+        it_table      = it_table_del
+        iv_tabname    = iv_tabname
+        it_key_fields = lt_key_fields
+      CHANGING
+        ct_e071k      = lt_table_keys ).
+    SORT lt_table_keys BY tabkey.
+    DELETE ADJACENT DUPLICATES FROM lt_table_keys COMPARING tabkey.
+    IF lt_table_keys IS NOT INITIAL.
+      APPEND INITIAL LINE TO lt_tables ASSIGNING <ls_table>.
+      <ls_table>-pgmid    = 'R3TR'.
+      <ls_table>-object   = 'TABU'.
+      <ls_table>-obj_name = iv_tabname.
+      <ls_table>-objfunc  = 'K'.
+    ENDIF.
 
     " cl_table_utilities_brf=>write_transport_entries does not allow passing a request
 
@@ -500,10 +706,7 @@ CLASS zcl_abapgit_cts_api IMPLEMENTATION.
 * TR_CHECK_OBJECT_LOCK
 
 * avoid database lookups in TLOCK for each item,
-    SELECT * FROM tlock INTO TABLE lt_tlock.
-    IF sy-subrc <> 0.
-      RETURN.
-    ENDIF.
+    SELECT * FROM tlock INTO TABLE lt_tlock ##SUBRC_OK.
 
     LOOP AT it_items ASSIGNING <ls_item>.
       CLEAR lv_request.
@@ -526,7 +729,7 @@ CLASS zcl_abapgit_cts_api IMPLEMENTATION.
             AND lokey <= ls_lock_key-hi.                  "#EC PORTABLE
           IF lv_request IS INITIAL.
             lv_request = <ls_tlock>-trkorr.
-          ELSE.
+          ELSEIF lv_request <> <ls_tlock>-trkorr.
             lv_request = zif_abapgit_definitions=>c_multiple_transports.
             EXIT.
           ENDIF.
@@ -545,6 +748,10 @@ CLASS zcl_abapgit_cts_api IMPLEMENTATION.
       ENDIF.
 
     ENDLOOP.
+
+    IF iv_requests = abap_true.
+      replace_tasks_by_requests( CHANGING ct_transports = rt_transports ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -577,23 +784,36 @@ CLASS zcl_abapgit_cts_api IMPLEMENTATION.
 
   METHOD zif_abapgit_cts_api~insert_transport_object.
 
-    CALL FUNCTION 'RS_CORR_INSERT'
-      EXPORTING
-        object              = iv_obj_name
-        object_class        = iv_object
-        devclass            = iv_package
-        master_language     = iv_language
-        korrnum             = iv_transport
-        mode                = iv_mode
-        global_lock         = abap_true
-        suppress_dialog     = abap_true
-      EXCEPTIONS
-        cancelled           = 1
-        permission_failure  = 2
-        unknown_objectclass = 3
-        OTHERS              = 4.
-    IF sy-subrc <> 0.
-      zcx_abapgit_exception=>raise_t100( ).
+    IF zif_abapgit_cts_api~is_object_type_customizing( iv_object ) = abap_true.
+
+      insert_cust_logical_object( iv_transport = iv_transport
+                                  iv_object    = iv_object
+                                  iv_obj_name  = iv_obj_name ).
+
+    ELSE.
+      IF iv_obj_name IS INITIAL.
+        zcx_abapgit_exception=>raise( |RS_CORR_INSERT: Object name must not be empty| ).
+      ENDIF.
+
+      CALL FUNCTION 'RS_CORR_INSERT'
+        EXPORTING
+          object              = iv_obj_name
+          object_class        = iv_object
+          devclass            = iv_package
+          master_language     = iv_language
+          korrnum             = iv_transport
+          mode                = iv_mode
+          global_lock         = abap_true
+          suppress_dialog     = abap_true
+        EXCEPTIONS
+          cancelled           = 1
+          permission_failure  = 2
+          unknown_objectclass = 3
+          OTHERS              = 4.
+      IF sy-subrc <> 0.
+        zcx_abapgit_exception=>raise_t100( ).
+      ENDIF.
+
     ENDIF.
 
   ENDMETHOD.
@@ -603,6 +823,29 @@ CLASS zcl_abapgit_cts_api IMPLEMENTATION.
     IF iv_package IS NOT INITIAL.
       rv_possible = zcl_abapgit_factory=>get_sap_package( iv_package )->are_changes_recorded_in_tr_req( ).
     ENDIF.
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_cts_api~is_object_type_customizing.
+
+    DATA:
+      ls_e071              TYPE e071,
+      lv_is_logical_object TYPE abap_bool,
+      lv_category          TYPE c LENGTH 4.
+
+    ls_e071-pgmid  = iv_pgmid.
+    ls_e071-object = iv_object.
+
+    CALL FUNCTION 'TR_CHECK_TYPE'
+      EXPORTING
+        wi_e071     = ls_e071
+      IMPORTING
+        we_category = lv_category
+        ev_logo_obj = lv_is_logical_object.
+
+    rv_is_customizing_object = boolc(
+      lv_category = zif_abapgit_cts_api~c_transport_category-customizing AND lv_is_logical_object = abap_true ).
+
   ENDMETHOD.
 
 
@@ -658,6 +901,9 @@ CLASS zcl_abapgit_cts_api IMPLEMENTATION.
           ls_list-obj_name = ls_contents-obj_name.
           INSERT ls_list INTO TABLE rt_list.
         WHEN 'LIMU'.
+          IF ls_contents-object IN it_skip_limu_types.
+            CONTINUE.
+          ENDIF.
           TRY.
               zif_abapgit_cts_api~get_r3tr_obj_for_limu_obj(
                 EXPORTING
@@ -728,8 +974,72 @@ CLASS zcl_abapgit_cts_api IMPLEMENTATION.
 * fallback to any language
       SELECT SINGLE as4text FROM e07t
         INTO rv_description
-        WHERE trkorr = iv_trkorr ##SUBRC_OK. "#EC CI_NOORDER
+        WHERE trkorr = iv_trkorr ##SUBRC_OK.            "#EC CI_NOORDER
     ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_cts_api~read_creation_dates.
+
+    TYPES: BEGIN OF ty_e070create,
+             trkorr   TYPE trkorr,
+             cre_date TYPE d,
+           END OF ty_e070create.
+
+    DATA lt_trkorr     LIKE it_trkorr.
+    DATA lt_e070create TYPE STANDARD TABLE OF ty_e070create WITH DEFAULT KEY.
+    DATA ls_e070create LIKE LINE OF lt_e070create.
+    DATA ls_created_on LIKE LINE OF rt_created_on.
+
+    lt_trkorr = it_trkorr.
+    SORT lt_trkorr.
+    DELETE ADJACENT DUPLICATES FROM lt_trkorr.
+    IF lt_trkorr IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    SELECT trkorr cre_date FROM e070create
+      INTO TABLE lt_e070create
+      FOR ALL ENTRIES IN lt_trkorr
+      WHERE trkorr = lt_trkorr-table_line.
+
+    LOOP AT lt_e070create INTO ls_e070create WHERE cre_date IS NOT INITIAL.
+      CLEAR ls_created_on.
+      ls_created_on-trkorr = ls_e070create-trkorr.
+      ls_created_on-created_on = ls_e070create-cre_date.
+      INSERT ls_created_on INTO TABLE rt_created_on.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_cts_api~read_request_and_tasks.
+
+    DATA lt_request_headers TYPE trwbo_request_headers.
+    DATA ls_row             LIKE LINE OF lt_request_headers.
+    DATA ls_task            LIKE LINE OF rt_tasks.
+
+    CALL FUNCTION 'TR_READ_REQUEST_WITH_TASKS'
+      EXPORTING
+        iv_trkorr          = iv_request
+      IMPORTING
+        et_request_headers = lt_request_headers
+      EXCEPTIONS
+        invalid_input      = 1
+        OTHERS             = 2.
+    IF sy-subrc <> 0.
+      zcx_abapgit_exception=>raise_t100( ).
+    ENDIF.
+
+    LOOP AT lt_request_headers INTO ls_row.
+      ls_task-trkorr  = ls_row-trkorr.
+      ls_task-as4user = ls_row-as4user.
+      ls_task-as4date = ls_row-as4date.
+      ls_task-as4time = ls_row-as4time.
+
+      INSERT ls_task INTO TABLE rt_tasks.
+    ENDLOOP.
 
   ENDMETHOD.
 

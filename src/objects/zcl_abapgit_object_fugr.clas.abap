@@ -222,6 +222,9 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
           lv_msg       TYPE string,
           lx_error     TYPE REF TO zcx_abapgit_exception.
 
+    DATA lt_tasks TYPE zif_abapgit_cts_api=>ty_request_and_tasks_tt.
+    DATA lv_transport TYPE trkorr.
+
     FIELD-SYMBOLS: <ls_func> LIKE LINE OF it_functions.
 
     LOOP AT it_functions ASSIGNING <ls_func>.
@@ -288,8 +291,10 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
               corrnum                 = iv_transport
               rfcscope                = <ls_func>-rfcscope " not on lower releases
               rfcvers                 = <ls_func>-rfcvers " not on lower releases
+              suppress_corr_check     = abap_false
             IMPORTING
               function_include        = lv_include
+              corrnum_e               = lv_transport
             TABLES
               import_parameter        = <ls_func>-import
               export_parameter        = <ls_func>-export
@@ -322,8 +327,10 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
               namespace               = lv_namespace
               remote_basxml_supported = <ls_func>-remote_basxml
               corrnum                 = iv_transport
+              suppress_corr_check     = abap_false
             IMPORTING
               function_include        = lv_include
+              corrnum_e               = lv_transport
             TABLES
               import_parameter        = <ls_func>-import
               export_parameter        = <ls_func>-export
@@ -349,6 +356,17 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
         ii_log->add_error( iv_msg  = |Function module { <ls_func>-funcname }: { lv_msg }|
                            is_item = ms_item ).
         CONTINUE.  "with next function module
+      ENDIF.
+
+      IF iv_transport IS NOT INITIAL.
+        lt_tasks = zcl_abapgit_factory=>get_cts_api( )->read_request_and_tasks( iv_transport ).
+        READ TABLE lt_tasks WITH KEY trkorr = lv_transport TRANSPORTING NO FIELDS.
+        IF sy-subrc <> 0.
+          " this happens when a FUNC is recorded in a different transport than
+          " what the current user selected
+          ii_log->add_warning( iv_msg  = |FUGR, transport changed to { lv_transport }|
+                               is_item = ms_item ).
+        ENDIF.
       ENDIF.
 
       zcl_abapgit_factory=>get_sap_report( )->insert_report(
@@ -481,6 +499,8 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
           lv_stext     TYPE tftit-stext,
           lv_group     TYPE rs38l-area.
 
+    DATA lv_transport TYPE trkorr.
+
     lv_complete = ms_item-obj_name.
 
     CALL FUNCTION 'FUNCTION_INCLUDE_SPLIT'
@@ -519,6 +539,8 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
         unicode_checks          = iv_version
         corrnum                 = iv_transport
         suppress_corr_check     = abap_false
+      IMPORTING
+        corrnum                 = lv_transport
       EXCEPTIONS
         name_already_exists     = 1
         name_not_correct        = 2
@@ -570,22 +592,23 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
       zcx_abapgit_exception=>raise_t100( ).
     ENDIF.
 
-    "FM is not reliable if Function Group is inconsistent, so cross-check results (#7147)
+    " FM RS_FUNCTION_POOL_CONTENTS is not reliable if Function Group is inconsistent, so cross-check results (#7147)
+    " Don't check active flag, or the includes become wrong (#7702)
     SELECT * FROM enlfdir
       INTO TABLE lt_enlfdir
       WHERE area = ms_item-obj_name
-        AND active = abap_true
       ORDER BY funcname.                                  "#EC CI_SUBRC
 
     LOOP AT lt_enlfdir ASSIGNING <ls_enlfdir>.
-      TRANSLATE <ls_enlfdir>-funcname TO UPPER CASE.
+      <ls_enlfdir>-funcname = to_upper( <ls_enlfdir>-funcname ).
     ENDLOOP.
 
     SORT lt_enlfdir BY funcname ASCENDING.
 
     "Remove anything not in FM attributes table
     LOOP AT rt_functab ASSIGNING <ls_functab>.
-      TRANSLATE <ls_functab> TO UPPER CASE.
+      <ls_functab>-funcname = to_upper( <ls_functab>-funcname ).
+      <ls_functab>-include = to_upper( <ls_functab>-include ).
       lv_index = sy-tabix.
       READ TABLE lt_enlfdir WITH KEY funcname = <ls_functab>-funcname TRANSPORTING NO FIELDS.
       IF sy-subrc <> 0.
@@ -989,27 +1012,81 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
 
   METHOD serialize_function_docs.
 
-    FIELD-SYMBOLS <ls_func> LIKE LINE OF it_functions.
+    DATA: lt_dokil      TYPE zif_abapgit_definitions=>ty_dokil_tt,
+          lt_dokil_part TYPE zif_abapgit_definitions=>ty_dokil_tt,
+          lt_func_range TYPE RANGE OF dokil-object,
+          ls_func_range LIKE LINE OF lt_func_range,
+          lv_prog_obj   TYPE dokil-object.
 
-    zcl_abapgit_factory=>get_longtexts( )->serialize(
-      iv_longtext_id = c_longtext_id_prog
-      iv_object_name = iv_prog_name
-      io_i18n_params = mo_i18n_params
-      ii_xml         = ii_xml ).
+    FIELD-SYMBOLS: <ls_func>  LIKE LINE OF it_functions,
+                   <ls_dokil> LIKE LINE OF lt_dokil.
+
+    " RE and FU/FX are read in two SELECTs: combined with OR, non-HANA databases may not use the primary key and scan DOKIL
+    lv_prog_obj = iv_prog_name.
+    SELECT * FROM dokil INTO TABLE lt_dokil
+      WHERE id = c_longtext_id_prog AND object = lv_prog_obj
+      ORDER BY PRIMARY KEY.
+    IF lt_dokil IS NOT INITIAL.
+      zcl_abapgit_factory=>get_longtexts( )->serialize(
+        iv_longtext_id = c_longtext_id_prog
+        iv_object_name = iv_prog_name
+        it_dokil       = lt_dokil
+        io_i18n_params = mo_i18n_params
+        ii_xml         = ii_xml ).
+    ENDIF.
+
+    IF it_functions IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    ls_func_range-sign   = 'I'.
+    ls_func_range-option = 'CP'.
 
     LOOP AT it_functions ASSIGNING <ls_func>.
-      zcl_abapgit_factory=>get_longtexts( )->serialize(
-        iv_longtext_name = |LONGTEXTS_{ <ls_func>-funcname }|
-        iv_longtext_id   = c_longtext_id_func
-        iv_object_name   = <ls_func>-funcname
-        io_i18n_params   = mo_i18n_params
-        ii_xml           = ii_xml ).
-      zcl_abapgit_factory=>get_longtexts( )->serialize(
-        iv_longtext_name = |LONGTEXTS_{ <ls_func>-funcname }___EXC|
-        iv_longtext_id   = c_longtext_id_func_exc
-        iv_object_name   = <ls_func>-funcname
-        io_i18n_params   = mo_i18n_params
-        ii_xml           = ii_xml ).
+      ls_func_range-low    = <ls_func>-funcname.
+      ls_func_range-low+30 = '*'.
+      APPEND ls_func_range TO lt_func_range.
+    ENDLOOP.
+
+    SELECT * FROM dokil INTO TABLE lt_dokil
+      WHERE id IN (c_longtext_id_func, c_longtext_id_func_exc)
+        AND object IN lt_func_range
+      ORDER BY PRIMARY KEY.
+
+    IF lt_dokil IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    LOOP AT it_functions ASSIGNING <ls_func>.
+      CLEAR lt_dokil_part.
+      LOOP AT lt_dokil ASSIGNING <ls_dokil>
+        WHERE id = c_longtext_id_func AND object(30) = <ls_func>-funcname.
+        INSERT <ls_dokil> INTO TABLE lt_dokil_part.
+      ENDLOOP.
+      IF lt_dokil_part IS NOT INITIAL.
+        zcl_abapgit_factory=>get_longtexts( )->serialize(
+          iv_longtext_name = |LONGTEXTS_{ <ls_func>-funcname }|
+          iv_longtext_id   = c_longtext_id_func
+          iv_object_name   = <ls_func>-funcname
+          it_dokil         = lt_dokil_part
+          io_i18n_params   = mo_i18n_params
+          ii_xml           = ii_xml ).
+      ENDIF.
+
+      CLEAR lt_dokil_part.
+      LOOP AT lt_dokil ASSIGNING <ls_dokil>
+        WHERE id = c_longtext_id_func_exc AND object(30) = <ls_func>-funcname.
+        INSERT <ls_dokil> INTO TABLE lt_dokil_part.
+      ENDLOOP.
+      IF lt_dokil_part IS NOT INITIAL.
+        zcl_abapgit_factory=>get_longtexts( )->serialize(
+          iv_longtext_name = |LONGTEXTS_{ <ls_func>-funcname }___EXC|
+          iv_longtext_id   = c_longtext_id_func_exc
+          iv_object_name   = <ls_func>-funcname
+          it_dokil         = lt_dokil_part
+          io_i18n_params   = mo_i18n_params
+          ii_xml           = ii_xml ).
+      ENDIF.
     ENDLOOP.
 
   ENDMETHOD.
@@ -1071,10 +1148,8 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
       <ls_tpool>-textpool = add_tpool( lt_tpool ).
     ENDLOOP.
 
-    IF lines( lt_tpool_i18n ) > 0.
-      ii_xml->add( iv_name = 'I18N_TPOOL'
-                   ig_data = lt_tpool_i18n ).
-    ENDIF.
+    ii_xml->add( iv_name = 'I18N_TPOOL'
+                 ig_data = lt_tpool_i18n ).
   ENDMETHOD.
 
 
@@ -1275,7 +1350,8 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
           lv_abap_version TYPE trdir-uccheck,
           lt_functions    TYPE ty_function_tt,
           lt_dynpros      TYPE ty_dynpro_tt,
-          ls_cua          TYPE ty_cua.
+          ls_cua          TYPE ty_cua,
+          lt_varis        TYPE ty_vari_tt.
 
     lv_abap_version = get_abap_version( io_xml ).
 
@@ -1318,6 +1394,12 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
     deserialize_cua( iv_program_name = lv_program_name
                      is_cua          = ls_cua ).
 
+    io_xml->read( EXPORTING iv_name = 'VARIS'
+                  CHANGING  cg_data = lt_varis ).
+
+    deserialize_varis( iv_program_name = lv_program_name
+                       it_varis        = lt_varis ).
+
     deserialize_function_docs(
       iv_prog_name = lv_program_name
       it_functions = lt_functions
@@ -1336,7 +1418,8 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
       EXPORTING
         function_pool   = lv_pool
       EXCEPTIONS
-        pool_not_exists = 1.
+        pool_not_exists = 1
+        OTHERS          = 2.
     rv_bool = boolc( sy-subrc <> 1 ).
 
     " Skip FUGR generated by CHDO
@@ -1454,7 +1537,8 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
           ls_progdir      TYPE zif_abapgit_sap_report=>ty_progdir,
           lv_program_name TYPE syrepid,
           lt_dynpros      TYPE ty_dynpro_tt,
-          ls_cua          TYPE ty_cua.
+          ls_cua          TYPE ty_cua,
+          lt_varis        TYPE ty_vari_tt.
 
     IF zif_abapgit_object~exists( ) = abap_false.
       RETURN.
@@ -1487,6 +1571,10 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
       ls_cua = serialize_cua( lv_program_name ).
       io_xml->add( iv_name = 'CUA'
                    ig_data = ls_cua ).
+
+      lt_varis = serialize_varis( lv_program_name ).
+      io_xml->add( iv_name = 'VARIS'
+                   ig_data = lt_varis ).
     ENDIF.
 
     serialize_function_docs( iv_prog_name = lv_program_name

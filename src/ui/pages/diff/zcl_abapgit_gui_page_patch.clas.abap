@@ -13,6 +13,8 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
         !is_file       TYPE zif_abapgit_git_definitions=>ty_file OPTIONAL
         !is_object     TYPE zif_abapgit_definitions=>ty_item OPTIONAL
         !it_files      TYPE zif_abapgit_definitions=>ty_stage_tt OPTIONAL
+        !iv_changed_by TYPE syuname OPTIONAL
+        !iv_sci_result TYPE zif_abapgit_definitions=>ty_sci_result DEFAULT zif_abapgit_definitions=>c_sci_result-no_run
       RETURNING
         VALUE(ri_page) TYPE REF TO zif_abapgit_gui_renderable
       RAISING
@@ -20,10 +22,20 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
 
     METHODS constructor
       IMPORTING
-        !iv_key    TYPE zif_abapgit_persistence=>ty_repo-key
-        !is_file   TYPE zif_abapgit_git_definitions=>ty_file OPTIONAL
-        !is_object TYPE zif_abapgit_definitions=>ty_item OPTIONAL
-        !it_files  TYPE zif_abapgit_definitions=>ty_stage_tt OPTIONAL
+        !iv_key        TYPE zif_abapgit_persistence=>ty_repo-key
+        !is_file       TYPE zif_abapgit_git_definitions=>ty_file OPTIONAL
+        !is_object     TYPE zif_abapgit_definitions=>ty_item OPTIONAL
+        !it_files      TYPE zif_abapgit_definitions=>ty_stage_tt OPTIONAL
+        !iv_changed_by TYPE syuname OPTIONAL
+        !iv_sci_result TYPE zif_abapgit_definitions=>ty_sci_result DEFAULT zif_abapgit_definitions=>c_sci_result-no_run
+      RAISING
+        zcx_abapgit_exception.
+
+    METHODS continue_patching
+      IMPORTING
+        !is_commit            TYPE zif_abapgit_services_git=>ty_commit_fields
+      RETURNING
+        VALUE(rv_has_changes) TYPE abap_bool
       RAISING
         zcx_abapgit_exception.
 
@@ -46,6 +58,7 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
     METHODS:
       add_menu_begin REDEFINITION,
       add_menu_end REDEFINITION,
+      get_sci_result REDEFINITION,
       refresh REDEFINITION.
 
   PRIVATE SECTION.
@@ -63,8 +76,11 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
       END OF c_patch_action .
     DATA mo_stage TYPE REF TO zcl_abapgit_stage .
     DATA mv_section_count TYPE i .
-    DATA mv_pushed TYPE abap_bool .
+    DATA ms_object TYPE zif_abapgit_definitions=>ty_item.
+    DATA mt_files TYPE zif_abapgit_definitions=>ty_stage_tt.
+    DATA ms_commit TYPE zif_abapgit_services_git=>ty_commit_fields.
     DATA mi_repo_online TYPE REF TO zif_abapgit_repo_online .
+    DATA mv_sci_result TYPE zif_abapgit_definitions=>ty_sci_result .
 
     METHODS render_patch
       IMPORTING
@@ -341,11 +357,14 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
 
   METHOD constructor.
 
+    DATA ls_file LIKE LINE OF mt_files.
+
     super->constructor(
-      iv_key    = iv_key
-      is_file   = is_file
-      is_object = is_object
-      it_files  = it_files ).
+      iv_key        = iv_key
+      is_file       = is_file
+      is_object     = is_object
+      it_files      = it_files
+      iv_changed_by = iv_changed_by ).
 
     IF mi_repo->is_offline( ) = abap_true.
       zcx_abapgit_exception=>raise( |Patching is only possible for online repositories.| ).
@@ -355,10 +374,56 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     mi_extra = me.
 
     mi_repo_online ?= mi_repo.
+    mv_sci_result = iv_sci_result.
+    ms_object = is_object.
+    mt_files = it_files.
+    IF is_file IS NOT INITIAL.
+      " Use the file filter so a fully committed or deleted file disappears from the diff
+      ls_file-file = is_file.
+      INSERT ls_file INTO TABLE mt_files.
+    ENDIF.
 
     " While patching we always want to be in split mode
     CLEAR mv_unified.
     CREATE OBJECT mo_stage.
+
+  ENDMETHOD.
+
+
+  METHOD continue_patching.
+
+    DATA ls_settings TYPE zif_abapgit_persistence=>ty_repo-local_settings.
+    DATA li_inspector TYPE REF TO zif_abapgit_code_inspector.
+    DATA lt_results TYPE zif_abapgit_code_inspector=>ty_results.
+
+    " Rebuild against the pushed HEAD; old line numbers and selections are no longer valid
+    CREATE OBJECT mo_stage.
+    ms_commit = is_commit.
+    CLEAR: ms_commit-comment, ms_commit-body.
+    refresh_full( ).
+    calculate_diff(
+      is_object = ms_object
+      it_files  = mt_files ).
+    rv_has_changes = boolc( mt_diff_files IS NOT INITIAL ).
+
+    " The refreshed SAP objects need a fresh inspection before the next commit
+    mv_sci_result = zif_abapgit_definitions=>c_sci_result-no_run.
+    ls_settings = mi_repo->get_local_settings( ).
+    IF rv_has_changes = abap_true AND ls_settings-code_inspector_check_variant IS NOT INITIAL.
+      li_inspector = zcl_abapgit_code_inspector=>get_code_inspector( mi_repo->get_package( ) ).
+      lt_results = li_inspector->run(
+        iv_variant = ls_settings-code_inspector_check_variant
+        iv_save    = abap_true ).
+      mv_sci_result = zif_abapgit_definitions=>c_sci_result-passed.
+      READ TABLE lt_results WITH KEY kind = 'W' TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0.
+        mv_sci_result = zif_abapgit_definitions=>c_sci_result-warning.
+      ENDIF.
+      READ TABLE lt_results WITH KEY kind = 'E' TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0.
+        mv_sci_result = zif_abapgit_definitions=>c_sci_result-failed.
+      ENDIF.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -369,16 +434,25 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
 
     CREATE OBJECT lo_component
       EXPORTING
-        iv_key    = iv_key
-        is_file   = is_file
-        is_object = is_object
-        it_files  = it_files.
+        iv_key        = iv_key
+        is_file       = is_file
+        is_object     = is_object
+        it_files      = it_files
+        iv_changed_by = iv_changed_by
+        iv_sci_result = iv_sci_result.
 
     ri_page = zcl_abapgit_gui_page_hoc=>create(
       iv_page_title         = 'Patch'
       iv_page_layout        = zcl_abapgit_gui_page=>c_page_layout-full_width
       ii_page_menu_provider = lo_component
       ii_child_component    = lo_component ).
+
+  ENDMETHOD.
+
+
+  METHOD get_sci_result.
+
+    rv_sci_result = mv_sci_result.
 
   ENDMETHOD.
 
@@ -634,7 +708,10 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
 
         rs_handled-page = zcl_abapgit_gui_page_commit=>create(
           ii_repo_online = mi_repo_online
-          io_stage       = mo_stage ).
+          io_stage       = mo_stage
+          io_patch       = me
+          is_commit      = ms_commit
+          iv_sci_result  = mv_sci_result ).
 
         rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page.
 
@@ -686,12 +763,6 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     register_handlers( ).
 
     CLEAR mv_section_count.
-
-    IF mv_pushed = abap_true.
-      refresh_full( ).
-      calculate_diff( ).
-      CLEAR mv_pushed.
-    ENDIF.
 
     ri_html = super->zif_abapgit_gui_renderable~render( ).
 
