@@ -89,7 +89,7 @@ CLASS zcl_abapgit_object_ddls IMPLEMENTATION.
 
     ASSIGN COMPONENT 'ABAP_LANGUAGE_VERSION' OF STRUCTURE cg_data TO <lg_abap_language_version>.
     IF sy-subrc = 0.
-      <lg_abap_language_version> = get_abap_language_version( ).
+      <lg_abap_language_version> = get_abap_language_version( cg_data ).
     ENDIF.
 
   ENDMETHOD.
@@ -282,7 +282,9 @@ CLASS zcl_abapgit_object_ddls IMPLEMENTATION.
       ls_deltab   TYPE dcdeltb,
       lt_gentab   TYPE TABLE OF dcgentb,
       lv_rc       TYPE sy-subrc,
-      lv_logname  TYPE ddmass-logname.
+      lv_logname  TYPE ddmass-logname,
+      lt_ddls     TYPE zcl_abapgit_objects_activation=>ty_ddls,
+      ls_ddl      LIKE LINE OF lt_ddls.
 
     " CL_DD_DDL_HANDLER->DELETE does not work for CDS views that reference other views
     " To drop any views regardless of reference, we use delnoref = false
@@ -331,6 +333,13 @@ CLASS zcl_abapgit_object_ddls IMPLEMENTATION.
         p_operation   = 'DELETE'
       EXCEPTIONS
         OTHERS        = 0.
+
+    " Mass deletion does not clean up the DDLS where-used index (DDLS_RIS_INDEX)
+    ls_ddl-ddlname = ms_item-obj_name.
+    APPEND ls_ddl TO lt_ddls.
+    zcl_abapgit_objects_activation=>update_where_used_ddls(
+      it_ddls = lt_ddls
+      ii_log  = ii_log ).
 
   ENDMETHOD.
 
@@ -431,16 +440,14 @@ CLASS zcl_abapgit_object_ddls IMPLEMENTATION.
 
   METHOD zif_abapgit_object~exists.
 
-    DATA: lv_state TYPE objstate.
+    DATA lv_ddlname TYPE c LENGTH 40.
 
     TRY.
-        CALL METHOD mo_ddl_handler->('IF_DD_DDL_HANDLER~READ')
-          EXPORTING
-            name      = ms_item-obj_name
-          IMPORTING
-            got_state = lv_state.
-        rv_bool = boolc( NOT lv_state IS INITIAL ).
-      CATCH cx_root.
+        SELECT SINGLE ddlname FROM ('DDDDLSRC') INTO lv_ddlname
+          WHERE ddlname = ms_item-obj_name
+            AND as4local IN ('A', 'N').
+        rv_bool = boolc( sy-subrc = 0 ).
+      CATCH cx_sy_dynamic_osql_semantics.
         rv_bool = abap_false.
     ENDTRY.
 

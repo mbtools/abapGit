@@ -76,15 +76,24 @@ CLASS zcl_abapgit_services_repo DEFINITION
         VALUE(ri_log) TYPE REF TO zif_abapgit_log
       RAISING
         zcx_abapgit_exception .
-    CLASS-METHODS delete_unnecessary_objects
-      IMPORTING
-        !ii_repo   TYPE REF TO zif_abapgit_repo
-        !ii_log    TYPE REF TO zif_abapgit_log
-        !is_checks TYPE zif_abapgit_definitions=>ty_deserialize_checks
-      RAISING
-        zcx_abapgit_exception .
   PROTECTED SECTION.
   PRIVATE SECTION.
+
+    CLASS-METHODS init_empty_remote
+      IMPORTING
+        !iv_url         TYPE string
+        !iv_package     TYPE devclass
+      CHANGING
+        !cv_branch_name TYPE string
+      RAISING
+        zcx_abapgit_exception .
+    CLASS-METHODS is_remote_empty
+      IMPORTING
+        !iv_url         TYPE string
+      RETURNING
+        VALUE(rv_empty) TYPE abap_bool
+      RAISING
+        zcx_abapgit_exception .
 
     CLASS-METHODS check_package_exists
       IMPORTING
@@ -92,6 +101,11 @@ CLASS zcl_abapgit_services_repo DEFINITION
         !it_remote  TYPE zif_abapgit_git_definitions=>ty_files_tt
       RAISING
         zcx_abapgit_exception .
+    CLASS-METHODS is_customizing_selected
+      IMPORTING
+        !it_decision                   TYPE zif_abapgit_definitions=>ty_overwrite_tt
+      RETURNING
+        VALUE(rv_customizing_selected) TYPE abap_bool .
     CLASS-METHODS popup_decisions
       IMPORTING
         !ii_repo   TYPE REF TO zif_abapgit_repo
@@ -259,10 +273,10 @@ CLASS zcl_abapgit_services_repo IMPLEMENTATION.
         WITH KEY file
         COMPONENTS filename = zcl_abapgit_filename_logic=>c_package_file.
       IF sy-subrc <> 0.
-        " If not, give error
-        zcx_abapgit_exception=>raise(
-          iv_text     = |Package { iv_package } does not exist and there's no package included in the repository|
-          iv_longtext = 'Either select an existing package, create a new one, or add a package to the repository' ).
+        " If not, give error (caller can offer to create the package)
+        RAISE EXCEPTION TYPE zcx_abapgit_package_missing
+          EXPORTING
+            iv_package = iv_package.
       ENDIF.
     ENDIF.
 
@@ -317,53 +331,17 @@ CLASS zcl_abapgit_services_repo IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD delete_unnecessary_objects.
-
-    DATA:
-      ls_checks TYPE zif_abapgit_definitions=>ty_delete_checks,
-      ls_tadir  TYPE zif_abapgit_definitions=>ty_tadir,
-      lt_tadir  TYPE zif_abapgit_definitions=>ty_tadir_tt.
-
-    FIELD-SYMBOLS <ls_overwrite> LIKE LINE OF is_checks-overwrite.
-
-    " get confirmed deletions
-    LOOP AT is_checks-overwrite ASSIGNING <ls_overwrite>
-      WHERE ( action = zif_abapgit_objects=>c_deserialize_action-delete
-      OR action = zif_abapgit_objects=>c_deserialize_action-delete_add )
-      AND decision = zif_abapgit_definitions=>c_yes.
-
-      ls_tadir-pgmid    = 'R3TR'.
-      ls_tadir-object   = <ls_overwrite>-obj_type.
-      ls_tadir-obj_name = <ls_overwrite>-obj_name.
-      ls_tadir-devclass = <ls_overwrite>-devclass.
-      INSERT ls_tadir INTO TABLE lt_tadir.
-
-    ENDLOOP.
-
-    " todo, check if object type supports deletion of parts to avoid deleting complete object
-
-    " delete objects
-    IF lines( lt_tadir ) > 0.
-      ls_checks-transport = is_checks-transport.
-
-      zcl_abapgit_objects=>delete( it_tadir  = lt_tadir
-                                   is_checks = ls_checks
-                                   ii_log    = ii_log ).
-
-      ii_repo->refresh( iv_drop_log = abap_false ).
-    ENDIF.
-
-  ENDMETHOD.
-
-
   METHOD gui_deserialize.
 
+    DATA li_pull TYPE REF TO zif_abapgit_repo_pull.
     DATA ls_checks TYPE zif_abapgit_definitions=>ty_deserialize_checks.
 
     " find troublesome objects
-    ls_checks = ii_repo->deserialize_checks( ).
+    li_pull = zcl_abapgit_repo_factory=>get_repo_pull( ii_repo ).
 
-    IF ls_checks-overwrite IS INITIAL.
+    ls_checks = li_pull->checks( ).
+
+    IF ls_checks-overwrite IS INITIAL AND ls_checks-overwrite_files IS INITIAL.
       zcx_abapgit_exception=>raise(
         'There is nothing to pull. The local state completely matches the remote repository.' ).
     ENDIF.
@@ -431,12 +409,26 @@ CLASS zcl_abapgit_services_repo IMPLEMENTATION.
 
     DATA li_repo TYPE REF TO zif_abapgit_repo.
     DATA lx_error TYPE REF TO zcx_abapgit_exception.
+    DATA lv_branch_name TYPE string.
 
     check_package( is_repo_params ).
 
+    " Check before an initial commit is pushed to the remote
+    IF zcl_abapgit_auth=>is_allowed( zif_abapgit_auth=>c_authorization-create_repo ) = abap_false.
+      zcx_abapgit_exception=>raise( 'Not authorized' ).
+    ENDIF.
+
+    lv_branch_name = is_repo_params-branch_name.
+    init_empty_remote(
+      EXPORTING
+        iv_url         = is_repo_params-url
+        iv_package     = is_repo_params-package
+      CHANGING
+        cv_branch_name = lv_branch_name ).
+
     li_repo = zcl_abapgit_repo_srv=>get_instance( )->new_online(
       iv_url            = is_repo_params-url
-      iv_branch_name    = is_repo_params-branch_name
+      iv_branch_name    = lv_branch_name
       iv_name           = is_repo_params-name
       iv_package        = is_repo_params-package
       iv_display_name   = is_repo_params-display_name
@@ -535,6 +527,97 @@ CLASS zcl_abapgit_services_repo IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD init_empty_remote.
+
+    DATA lv_repo_name TYPE string.
+    DATA ls_commit    TYPE zif_abapgit_services_git=>ty_commit_fields.
+    DATA ls_comment   TYPE zif_abapgit_git_definitions=>ty_comment.
+    DATA lt_files     TYPE zif_abapgit_git_definitions=>ty_files_tt.
+
+    FIELD-SYMBOLS <ls_file> LIKE LINE OF lt_files.
+
+    IF is_remote_empty( iv_url ) = abap_false.
+      RETURN.
+    ENDIF.
+
+    " An empty remote cannot contain a package, fail before pushing an initial commit
+    check_package_exists(
+      iv_package = iv_package
+      it_remote  = lt_files ).
+
+    IF cv_branch_name IS INITIAL.
+      cv_branch_name = zif_abapgit_git_definitions=>c_git_branch-main.
+    ELSE.
+      cv_branch_name = zcl_abapgit_git_branch_utils=>complete_heads_branch_name( cv_branch_name ).
+    ENDIF.
+
+    lv_repo_name = zcl_abapgit_url=>name( iv_url ).
+
+    APPEND INITIAL LINE TO lt_files ASSIGNING <ls_file>.
+    <ls_file>-path     = '/'.
+    <ls_file>-filename = 'README.md'.
+    <ls_file>-data     = zcl_abapgit_convert=>string_to_xstring_utf8( |# { lv_repo_name }\n| ).
+
+    ls_commit-comment = 'Initial commit'.
+    zcl_abapgit_services_git=>get_commit_defaults(
+      EXPORTING
+        iv_url    = iv_url
+      CHANGING
+        cs_commit = ls_commit ).
+    zcl_abapgit_services_git=>validate_commit( ls_commit ).
+
+    ls_comment-committer-name  = ls_commit-committer_name.
+    ls_comment-committer-email = ls_commit-committer_email.
+    ls_comment-comment         = ls_commit-comment.
+
+    zcl_abapgit_git_porcelain=>create_initial_commit(
+      iv_url         = iv_url
+      iv_branch_name = cv_branch_name
+      is_comment     = ls_comment
+      it_files       = lt_files ).
+
+  ENDMETHOD.
+
+
+  METHOD is_remote_empty.
+
+    DATA li_branch_list TYPE REF TO zif_abapgit_git_branch_list.
+
+    li_branch_list = zcl_abapgit_git_factory=>get_git_transport( )->branches( iv_url ).
+    rv_empty = boolc( li_branch_list->get_branches_only( ) IS INITIAL ).
+
+  ENDMETHOD.
+
+
+  METHOD is_customizing_selected.
+
+    DATA li_cts_api TYPE REF TO zif_abapgit_cts_api.
+
+    FIELD-SYMBOLS <ls_decision> LIKE LINE OF it_decision.
+
+    rv_customizing_selected = abap_true.
+
+    " Without table rows the request was set for logical customizing objects only, keep it
+    READ TABLE it_decision TRANSPORTING NO FIELDS WITH KEY obj_type = zif_abapgit_data_config=>c_data_type-tabu.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    li_cts_api = zcl_abapgit_factory=>get_cts_api( ).
+
+    " The request stays if a table or a logical customizing object is selected
+    LOOP AT it_decision ASSIGNING <ls_decision> WHERE decision = zif_abapgit_definitions=>c_yes.
+      IF <ls_decision>-obj_type = zif_abapgit_data_config=>c_data_type-tabu
+          OR li_cts_api->is_object_type_customizing( <ls_decision>-obj_type ) = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    rv_customizing_selected = abap_false.
+
+  ENDMETHOD.
+
+
   METHOD popup_decisions.
 
     DATA:
@@ -591,6 +674,10 @@ CLASS zcl_abapgit_services_repo IMPLEMENTATION.
     IF cs_checks-transport-required = abap_true AND cs_checks-transport-transport IS INITIAL.
       cs_checks-transport-transport =
         zcl_abapgit_ui_factory=>get_popups( )->popup_transport_request( cs_checks-transport-type ).
+    ENDIF.
+
+    IF cs_checks-customizing-required = abap_true.
+      cs_checks-customizing-required = is_customizing_selected( lt_decision ).
     ENDIF.
 
     IF cs_checks-customizing-required = abap_true AND cs_checks-customizing-transport IS INITIAL.
@@ -880,21 +967,13 @@ CLASS zcl_abapgit_services_repo IMPLEMENTATION.
 
   METHOD real_deserialize.
 
+    DATA li_pull TYPE REF TO zif_abapgit_repo_pull.
     DATA li_log TYPE REF TO zif_abapgit_log.
     DATA lv_msg TYPE string.
 
-    li_log = ii_repo->create_new_log( 'Pull Log' ).
+    li_pull = zcl_abapgit_repo_factory=>get_repo_pull( ii_repo ).
 
-    " pass decisions to delete
-    delete_unnecessary_objects(
-      ii_repo   = ii_repo
-      is_checks = is_checks
-      ii_log    = li_log ).
-
-    " pass decisions to deserialize
-    ii_repo->deserialize(
-      is_checks = is_checks
-      ii_log    = li_log ).
+    li_log = li_pull->pull( is_checks ).
 
     IF li_log->get_status( ) = zif_abapgit_log=>c_status-ok.
       lv_msg = |Repository { ii_repo->get_name( ) } successfully pulled for package { ii_repo->get_package( ) }|.
@@ -908,7 +987,7 @@ CLASS zcl_abapgit_services_repo IMPLEMENTATION.
 
   METHOD refresh.
 
-    zcl_abapgit_repo_srv=>get_instance( )->get( iv_key )->refresh( ).
+    zcl_abapgit_repo_srv=>get_instance( )->reload( iv_key )->refresh( ).
 
   ENDMETHOD.
 
