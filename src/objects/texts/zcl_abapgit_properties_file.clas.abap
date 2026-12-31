@@ -35,7 +35,7 @@ ENDCLASS.
 
 
 
-CLASS ZCL_ABAPGIT_PROPERTIES_FILE IMPLEMENTATION.
+CLASS zcl_abapgit_properties_file IMPLEMENTATION.
 
 
   METHOD constructor.
@@ -57,7 +57,7 @@ CLASS ZCL_ABAPGIT_PROPERTIES_FILE IMPLEMENTATION.
         lv_translation = lo_json_path->deserialize( mt_translation ).
 
         lo_ajson = zcl_abapgit_ajson=>parse( lv_translation
-          )->map( zcl_abapgit_ajson_mapping=>create_to_snake_case( ) ).
+          )->map( zcl_abapgit_ajson_mapper_lib=>create_to_snake_case( ) ).
 
         lo_ajson->to_abap( IMPORTING ev_container = ev_data ).
 
@@ -99,8 +99,8 @@ CLASS ZCL_ABAPGIT_PROPERTIES_FILE IMPLEMENTATION.
     DATA: lv_langu_sap1 TYPE sy-langu,
           lv_langu_bcp47 TYPE string.
 
-    lv_langu_sap1 = zcl_abapgit_convert=>language_sap2_to_sap1( to_upper( mv_lang ) ).
-    lv_langu_bcp47 = zcl_abapgit_convert=>language_sap1_to_bcp47( lv_langu_sap1 ).
+    lv_langu_sap1 = zcl_abapgit_convert_language=>sap2_to_sap1( to_upper( mv_lang ) ).
+    lv_langu_bcp47 = zcl_abapgit_convert_language=>sap1_to_bcp47( lv_langu_sap1 ).
 
     rv_lang_suffix = lv_langu_bcp47.
 

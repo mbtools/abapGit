@@ -136,6 +136,22 @@ CLASS zcl_abapgit_exit IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD zif_abapgit_exit~adjust_pull_decisions.
+
+    IF gi_exit IS NOT INITIAL.
+      TRY.
+          gi_exit->adjust_pull_decisions(
+            EXPORTING
+              ii_repo   = ii_repo
+            CHANGING
+              cs_checks = cs_checks ).
+        CATCH cx_sy_ref_is_initial cx_sy_dyn_call_illegal_method ##NO_HANDLER.
+      ENDTRY.
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD zif_abapgit_exit~allow_sap_objects.
 
     IF gi_exit IS NOT INITIAL.
@@ -482,6 +498,20 @@ CLASS zcl_abapgit_exit IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD zif_abapgit_exit~post_pull.
+
+    IF gi_exit IS NOT INITIAL.
+      TRY.
+          gi_exit->post_pull(
+            ii_repo = ii_repo
+            ii_log  = ii_log ).
+        CATCH cx_sy_ref_is_initial cx_sy_dyn_call_illegal_method ##NO_HANDLER.
+      ENDTRY.
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD zif_abapgit_exit~pre_calculate_repo_status.
 
     IF gi_exit IS NOT INITIAL.
@@ -521,6 +551,20 @@ CLASS zcl_abapgit_exit IMPLEMENTATION.
     IF gi_exit IS NOT INITIAL.
       TRY.
           gi_exit->validate_after_push( ii_repo_online ).
+        CATCH cx_sy_ref_is_initial cx_sy_dyn_call_illegal_method ##NO_HANDLER.
+      ENDTRY.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_exit~validate_before_pull.
+
+    IF gi_exit IS NOT INITIAL.
+      TRY.
+          gi_exit->validate_before_pull(
+            ii_repo   = ii_repo
+            is_checks = is_checks ).
         CATCH cx_sy_ref_is_initial cx_sy_dyn_call_illegal_method ##NO_HANDLER.
       ENDTRY.
     ENDIF.

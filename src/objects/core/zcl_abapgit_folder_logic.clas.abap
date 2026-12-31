@@ -159,8 +159,10 @@ CLASS zcl_abapgit_folder_logic IMPLEMENTATION.
             lv_parentcl }, child: { iv_package }| ).
         ENDIF.
 
-        TRANSLATE lv_path USING '/#'.
-        TRANSLATE lv_path TO LOWER CASE.
+        lv_path = translate( val  = lv_path
+                             from = `/`
+                             to   = `#` ).
+        lv_path = to_lower( lv_path ).
         CONCATENATE lv_path '/' INTO lv_path.
 
         rv_path = package_to_path( iv_top     = iv_top
@@ -190,6 +192,7 @@ CLASS zcl_abapgit_folder_logic IMPLEMENTATION.
           lv_absolute_name        TYPE string,
           lv_folder_logic         TYPE string,
           lt_unique_package_names TYPE HASHED TABLE OF devclass WITH UNIQUE KEY table_line.
+    DATA lv_abap_language_version TYPE uccheck.
 
     lv_length = strlen( io_dot->get_starting_folder( ) ).
     IF lv_length > strlen( iv_path ).
@@ -212,12 +215,14 @@ CLASS zcl_abapgit_folder_logic IMPLEMENTATION.
     " Automatically create package using minimal properties
     " Details will be updated during deserialization
     IF iv_create_if_not_exists = abap_true.
+      lv_abap_language_version = zcl_abapgit_abap_language_vers=>create( io_dot )->get_package_abap_language_vers( ).
       IF iv_top(1) = '$'.
-        zcl_abapgit_factory=>get_sap_package( iv_top )->create_local( ).
+        zcl_abapgit_factory=>get_sap_package( iv_top )->create_local( lv_abap_language_version ).
       ELSE.
         ls_package-devclass = iv_top.
-        ls_package-ctext = iv_top.
-        ls_package-as4user = sy-uname.
+        ls_package-ctext    = iv_top.
+        ls_package-as4user  = sy-uname.
+        ls_package-packkind = lv_abap_language_version.
         zcl_abapgit_factory=>get_sap_package( iv_top )->create( ls_package ).
       ENDIF.
     ENDIF.
@@ -231,7 +236,9 @@ CLASS zcl_abapgit_folder_logic IMPLEMENTATION.
       CASE lv_folder_logic.
         WHEN zif_abapgit_dot_abapgit=>c_folder_logic-full.
           lv_absolute_name = lv_new.
-          TRANSLATE lv_absolute_name USING '#/'.
+          lv_absolute_name = translate( val  = lv_absolute_name
+                                        from = `#`
+                                        to   = `/` ).
           IF iv_top(1) = '$'.
             CONCATENATE '$' lv_absolute_name INTO lv_absolute_name.
           ENDIF.
@@ -243,7 +250,7 @@ CLASS zcl_abapgit_folder_logic IMPLEMENTATION.
           zcx_abapgit_exception=>raise( |Invalid folder logic: { lv_folder_logic }| ).
       ENDCASE.
 
-      TRANSLATE lv_absolute_name TO UPPER CASE.
+      lv_absolute_name = to_upper( lv_absolute_name ).
 
       IF strlen( lv_absolute_name ) > 30.
         zcx_abapgit_exception=>raise( |Package { lv_absolute_name } exceeds ABAP 30-characters name limit| ).
