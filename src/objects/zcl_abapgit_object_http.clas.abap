@@ -53,15 +53,16 @@ ENDCLASS.
 
 CLASS zcl_abapgit_object_http IMPLEMENTATION.
 
+
   METHOD constructor.
 
     DATA: lr_dummy TYPE REF TO data.
 
     super->constructor(
-        is_item        = is_item
-        iv_language    = iv_language
-        io_files       = io_files
-        io_i18n_params = io_i18n_params ).
+      is_item        = is_item
+      iv_language    = iv_language
+      io_files       = io_files
+      io_i18n_params = io_i18n_params ).
 
     TRY.
         CREATE DATA lr_dummy TYPE ('UCONHTTPSERVHEAD').
@@ -107,24 +108,47 @@ CLASS zcl_abapgit_object_http IMPLEMENTATION.
           lo_http              TYPE REF TO object,
           ls_abap_lang         TYPE ty_gs_object_version,
           lo_instance          TYPE REF TO object,
-          lv_icfnode           TYPE ty_icf_node.
+          lv_icfnode           TYPE ty_icf_node,
+          lv_csrf              TYPE abap_bool.
 
     TRY.
         io_xml->read(
-          EXPORTING iv_name = 'HTTPID'
-          CHANGING  cg_data = lv_http_servid ).
+          EXPORTING
+            iv_name = 'HTTPID'
+          CHANGING
+            cg_data = lv_http_servid ).
         io_xml->read(
-          EXPORTING iv_name = 'HTTPTEXT'
-          CHANGING  cg_data = ls_description ).
+          EXPORTING
+            iv_name = 'HTTPTEXT'
+          CHANGING
+            cg_data = ls_description ).
         io_xml->read(
-          EXPORTING iv_name = 'HTTPHDL'
-          CHANGING  cg_data = lt_handler ).
+          EXPORTING
+            iv_name = 'HTTPHDL'
+          CHANGING
+            cg_data = lt_handler ).
+
+        IF lv_http_servid <> ms_item-obj_name.
+          zcx_abapgit_exception=>raise( 'Invalid HTTP Service ID' ).
+        ENDIF.
 
         TRY.
             "link to icf node (in releases older than 757, a http service requires a icf node to function)
             io_xml->read(
-              EXPORTING iv_name = 'HTTPICFNODE'
-              CHANGING  cg_data = lv_icfnode ).
+              EXPORTING
+                iv_name = 'HTTPICFNODE'
+              CHANGING
+                cg_data = lv_icfnode ).
+          CATCH cx_root.
+        ENDTRY.
+
+        TRY.
+            "CSRF handling flag available from release 824
+            io_xml->read(
+              EXPORTING
+                iv_name = 'HTTPCSRF'
+              CHANGING
+                cg_data = lv_csrf ).
           CATCH cx_root.
         ENDTRY.
 
@@ -185,6 +209,14 @@ CLASS zcl_abapgit_object_http IMPLEMENTATION.
         CALL METHOD lo_http->('IF_UCON_API_HTTP_SERVICE~SET_ICF_SERVICE')
           EXPORTING
             iv_icfservice = lv_icfnode.
+        IF lv_csrf = abap_true.
+          TRY.
+              CALL METHOD lo_http->('IF_UCON_API_HTTP_SERVICE~SET_CSRF_HANDLING')
+                EXPORTING
+                  iv_csrf_handling = lv_csrf.
+            CATCH cx_root.
+          ENDTRY.
+        ENDIF.
         CALL METHOD lo_http->('IF_UCON_API_HTTP_SERVICE~ACTIVATE').
         CALL METHOD lo_http->('IF_UCON_API_HTTP_SERVICE~SAVE')
           EXPORTING
@@ -260,7 +292,8 @@ CLASS zcl_abapgit_object_http IMPLEMENTATION.
           ls_description TYPE ty_uconhttpservtext,
           lx_root        TYPE REF TO cx_root,
           lv_icfnode     TYPE ty_icf_node,
-          lv_name        TYPE c LENGTH 30.
+          lv_name        TYPE c LENGTH 30,
+          lv_csrf        TYPE abap_bool.
 
     TRY.
         lv_http_srv_id = ms_item-obj_name.
@@ -303,6 +336,16 @@ CLASS zcl_abapgit_object_http IMPLEMENTATION.
           CATCH cx_root.
         ENDTRY.
 
+        TRY.
+            "CSRF handling flag available from release 824
+            CALL METHOD lo_serv->('IF_UCON_API_HTTP_SERVICE~GET_CSRF_HANDLING') RECEIVING rv_csrf = lv_csrf.
+            IF lv_csrf = abap_true.
+              io_xml->add(
+                iv_name = 'HTTPCSRF'
+                ig_data = lv_csrf ).
+            ENDIF.
+          CATCH cx_root.
+        ENDTRY.
       CATCH cx_root INTO lx_root.
         zcx_abapgit_exception=>raise_with_text( lx_root ).
     ENDTRY.

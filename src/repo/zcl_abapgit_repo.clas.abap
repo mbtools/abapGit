@@ -105,6 +105,11 @@ CLASS zcl_abapgit_repo DEFINITION
         !ct_files  TYPE zif_abapgit_git_definitions=>ty_file_signatures_tt
       RAISING
         zcx_abapgit_exception .
+    METHODS get_remote_data_config
+      RETURNING
+        VALUE(ri_config) TYPE REF TO zif_abapgit_data_config
+      RAISING
+        zcx_abapgit_exception .
     METHODS normalize_local_settings
       CHANGING
         !cs_local_settings TYPE zif_abapgit_persistence=>ty_local_settings .
@@ -168,9 +173,9 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
     IF lv_main_language <> sy-langu.
 
       lv_error_message = |Current login language |
-                      && |'{ zcl_abapgit_convert=>conversion_exit_isola_output( sy-langu ) }'|
+                      && |'{ zcl_abapgit_convert_language=>conversion_exit_isola_output( sy-langu ) }'|
                       && | does not match main language |
-                      && |'{ zcl_abapgit_convert=>conversion_exit_isola_output( lv_main_language ) }'.|.
+                      && |'{ zcl_abapgit_convert_language=>conversion_exit_isola_output( lv_main_language ) }'.|.
 
       " Feature open in main language only exists if abapGit tcode is present
       IF zcl_abapgit_services_abapgit=>get_abapgit_tcode( ) IS INITIAL.
@@ -216,8 +221,7 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
       lt_result        TYPE zif_abapgit_data_deserializer=>ty_results.
 
     " Get remote data config
-    CREATE OBJECT li_config TYPE zcl_abapgit_data_config.
-    li_config->from_json( mt_remote ).
+    li_config = get_remote_data_config( ).
 
     "Deserialize data
     lt_result = zcl_abapgit_data_factory=>get_deserializer( )->deserialize(
@@ -273,11 +277,13 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
 
   METHOD find_remote_dot_apack.
 
-    FIELD-SYMBOLS: <ls_remote> LIKE LINE OF mt_remote.
+    DATA lt_remote TYPE zif_abapgit_git_definitions=>ty_files_tt.
 
-    get_files_remote( ).
+    FIELD-SYMBOLS: <ls_remote> LIKE LINE OF lt_remote.
 
-    READ TABLE mt_remote ASSIGNING <ls_remote>
+    lt_remote = get_files_remote( ).
+
+    READ TABLE lt_remote ASSIGNING <ls_remote>
       WITH KEY file_path
       COMPONENTS path     = zif_abapgit_definitions=>c_root_dir
                  filename = zif_abapgit_apack_definitions=>c_dot_apack_manifest.
@@ -286,6 +292,14 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
                                                       iv_xstr         = <ls_remote>-data ).
       set_dot_apack( ro_dot ).
     ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD get_remote_data_config.
+
+    CREATE OBJECT ri_config TYPE zcl_abapgit_data_config.
+    ri_config->from_json( mt_remote ).
 
   ENDMETHOD.
 
@@ -572,13 +586,20 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
 
     COMMIT WORK AND WAIT.
 
+    li_exit->post_pull(
+      ii_repo = me
+      ii_log  = ii_log ).
+
   ENDMETHOD.
 
 
   METHOD zif_abapgit_repo~deserialize_checks.
 
     DATA: lt_requirements TYPE zif_abapgit_dot_abapgit=>ty_requirement_tt,
-          lt_dependencies TYPE zif_abapgit_apack_definitions=>ty_dependencies.
+          lt_dependencies TYPE zif_abapgit_apack_definitions=>ty_dependencies,
+          li_exit         TYPE REF TO zif_abapgit_exit.
+
+    zcl_abapgit_exit=>get_instance( )->validate_before_pull( me ).
 
     find_remote_dot_abapgit( ).
     find_remote_dot_apack( ).
@@ -598,20 +619,32 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
     " Customizing details might have already been set in zcl_abapgit_objects=>deserialize_checks().
     IF rs_checks-customizing IS INITIAL.
       rs_checks-customizing = zcl_abapgit_data_factory=>get_deserializer( )->deserialize_check(
-        ii_repo   = me
-        ii_config = get_data_config( ) ).
+        ii_repo      = me
+        ii_config    = get_remote_data_config( )
+        it_overwrite = rs_checks-overwrite ).
     ENDIF.
+
+    li_exit = zcl_abapgit_exit=>get_instance( ).
+    li_exit->adjust_pull_decisions(
+      EXPORTING
+        ii_repo   = me
+      CHANGING
+        cs_checks = rs_checks ).
 
   ENDMETHOD.
 
 
   METHOD zif_abapgit_repo~find_remote_dot_abapgit.
 
-    FIELD-SYMBOLS: <ls_remote> LIKE LINE OF mt_remote.
+    DATA lt_remote TYPE zif_abapgit_git_definitions=>ty_files_tt.
 
-    get_files_remote( ).
+    FIELD-SYMBOLS: <ls_remote> LIKE LINE OF lt_remote.
 
-    READ TABLE mt_remote ASSIGNING <ls_remote>
+    " Use the filtered file list so exclude_remote_paths in local settings
+    " can pin a repo-specific local .abapgit.xml against the remote root dot
+    lt_remote = get_files_remote( ).
+
+    READ TABLE lt_remote ASSIGNING <ls_remote>
       WITH KEY file_path
       COMPONENTS path     = zif_abapgit_definitions=>c_root_dir
                  filename = zif_abapgit_definitions=>c_dot_abapgit.
@@ -652,7 +685,7 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
     DATA lo_serialize TYPE REF TO zcl_abapgit_serialize.
 
     " Serialization happened before and no refresh request
-    IF lines( mt_local ) > 0 AND mv_request_local_refresh = abap_false.
+    IF lines( mt_local ) > 0 AND mv_request_local_refresh = abap_false AND iv_force = abap_false.
       rt_files = mt_local.
       RETURN.
     ENDIF.
@@ -867,6 +900,8 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
 
   METHOD zif_abapgit_repo~switch_repo_type.
 
+    DATA lv_url TYPE string.
+
     IF iv_offline = ms_data-offline.
       zcx_abapgit_exception=>raise( |Cannot switch_repo_type, offline already = "{ ms_data-offline }"| ).
     ENDIF.
@@ -878,7 +913,15 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
            iv_head_branch     = ''
            iv_offline         = abap_true ).
     ELSE. " OFFline -> On-line
-      set( iv_offline = abap_false ).
+      " Same URL checks as for new online repos, incl. URL already used by another repo
+      lv_url = condense( iv_url ).
+      IF lv_url IS INITIAL.
+        zcx_abapgit_exception=>raise( 'URL required to switch repository to online' ).
+      ENDIF.
+      zcl_abapgit_repo_srv=>get_instance( )->validate_url( lv_url ).
+
+      set( iv_url     = lv_url
+           iv_offline = abap_false ).
     ENDIF.
 
   ENDMETHOD.

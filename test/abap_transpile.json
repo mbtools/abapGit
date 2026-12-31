@@ -14,6 +14,7 @@
     "zcl_abapgit_b",
     "zcl_abapgit_c",
     "zcl_abapgit_d",
+    "zcl_abapgit_ecatt_helper",
     "zcl_abapgit_exit",
     "zcl_abapgit_f",
     "zcl_abapgit_g",
@@ -27,7 +28,10 @@
     "zcl_abapgit_object_intf",
     "ZCL_ABAPGIT_OBJECTS_ACTIVATION",
     "zcl_abapgit_object_doma",
+    "zcl_abapgit_object_dtel",
     "zcl_abapgit_object_sfpf",
+    "zcl_abapgit_object_tabl_ddl",
+    "zcl_abapgit_object_sicf",
     "zcl_abapgit_object_zag",
     "zcl_abapgit_objects_bridge",
     "zcl_abapgit_objects_files",
@@ -56,6 +60,9 @@
       "url": "https://github.com/open-abap/open-abap-core"
     },
     {
+      "url": "https://github.com/open-abap/open-abap-bal"
+    },
+    {
       "url": "https://github.com/open-abap/open-abap-gui"
     },
     {
@@ -70,6 +77,7 @@
   ],
   "write_unit_tests": true,
   "write_source_map": true,
+  "incremental_output": true,
   "options": {
     "ignoreSyntaxCheck": false,
     "addFilenames": true,
@@ -83,7 +91,9 @@
       "reposrc": false
     },
     "skip": [
+      {"object": "ZCL_ABAPGIT_GUI_PAGE_PATCH", "class": "ltcl_continue_patching", "method": "commit_refresh_warning", "note": "open-abap free-text MESSAGE does not populate sy-msgv1 through sy-msgv4; flow is covered by commit_refresh_failure"},
       {"object": "ZCX_ABAPGIT_EXCEPTION", "class": "ltcl_get_t100_longtext", "method": "test01", "note": "uses MSAG from database"},
+      {"object": "ZCL_ABAPGIT_ECATT_HELPER", "class": "ltcl_strip_deep_data", "method": "cdata_and_comment_kept", "note": "open-abap parser turns CDATA into text and drops comments"},
 
       {"object": "ZCL_ABAPGIT_XML_PRETTY", "class": "ltcl_test", "method": "pretty1",           "note": "open-abap does not add the byte order mark"},
       {"object": "ZCL_ABAPGIT_XML_PRETTY", "class": "ltcl_test", "method": "pretty2",           "note": "open-abap does not add the byte order mark"},
@@ -95,6 +105,7 @@
       {"object": "ZCL_ABAPGIT_SERIALIZE", "class": "ltcl_serialize", "method": "test",        "note": "call to TR_OBJECT_TABLE fails"},
       {"object": "ZCL_ABAPGIT_SERIALIZE", "class": "ltcl_serialize", "method": "unsupported", "note": "call to TR_OBJECT_TABLE fails"},
       {"object": "ZCL_ABAPGIT_SERIALIZE", "class": "ltcl_serialize", "method": "ignored",     "note": "call to TR_OBJECT_TABLE fails"},
+      {"object": "ZCL_ABAPGIT_SERIALIZE", "class": "ltcl_serialize", "method": "not_existing", "note": "call to TR_OBJECT_TABLE fails"},
       {"object": "ZCL_ABAPGIT_SERIALIZE", "class": "ltcl_i18n", "method": "test",             "note": "Void type: DD02V"},
 
       {"object": "ZCL_ABAPGIT_STATUS_CALC", "class": "ltcl_calculate_status", "method": "deleted_remote", "note": "READ TABLE subrc 4 vs subrc 8"},
